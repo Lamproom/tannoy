@@ -1,6 +1,7 @@
 # Maintainer: Nathaniel Inman
 
-pkgname=tannoy-git
+pkgname=lamproom-tannoy-git
+_name=tannoy
 pkgver=0.3.0.r0.g65f7afd
 pkgrel=1
 pkgdesc="Now playing for waybar: every MPRIS player, cover art in the bar and a drawer that opens from the icon (git)"
@@ -15,40 +16,40 @@ optdepends=(
   'swaync: hide titles while do not disturb is on (or dunst, or mako)'
   'wireplumber: show the output device in the drawer (wpctl)'
 )
-provides=('tannoy')
-conflicts=('tannoy')
+provides=('lamproom-tannoy')
+conflicts=('lamproom-tannoy')
 # makepkg's -flto turns ring's C objects into GCC bitcode that rust-lld cannot
 # link. The release profile already has thin LTO for the Rust code.
 options=('!lto')
-source=("tannoy::git+$url.git")
+source=("$_name::git+$url.git")
 sha256sums=('SKIP')
 
 pkgver() {
-  cd tannoy
+  cd "$_name"
   git describe --long --tags | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
 }
 
 prepare() {
-  cd tannoy
+  cd "$_name"
   export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-  cd tannoy
+  cd "$_name"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   cargo build --frozen --release -p tannoy -p tannoy-board
 }
 
 check() {
-  cd tannoy
+  cd "$_name"
   export RUSTUP_TOOLCHAIN=stable
   cargo test --frozen --workspace
 }
 
 package() {
-  cd tannoy
+  cd "$_name"
   install -Dm755 target/release/tannoy target/release/tannoy-board -t "$pkgdir/usr/bin/"
   install -Dm644 packaging/systemd/tannoy.service -t "$pkgdir/usr/lib/systemd/user/"
   install -Dm644 packaging/man/tannoy.1 -t "$pkgdir/usr/share/man/man1/"

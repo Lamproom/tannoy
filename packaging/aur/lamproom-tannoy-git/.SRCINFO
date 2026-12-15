@@ -1,4 +1,4 @@
-pkgbase = tannoy-git
+pkgbase = lamproom-tannoy-git
 	pkgdesc = Now playing for waybar: every MPRIS player, cover art in the bar and a drawer that opens from the icon (git)
 	pkgver = 0.3.0.r0.g65f7afd
 	pkgrel = 1
@@ -17,10 +17,10 @@ pkgbase = tannoy-git
 	optdepends = hyprland: open the drawer from the clicked icon and hide titles while sharing the screen
 	optdepends = swaync: hide titles while do not disturb is on (or dunst, or mako)
 	optdepends = wireplumber: show the output device in the drawer (wpctl)
-	provides = tannoy
-	conflicts = tannoy
+	provides = lamproom-tannoy
+	conflicts = lamproom-tannoy
 	options = !lto
 	source = tannoy::git+https://github.com/Lamproom/tannoy.git
 	sha256sums = SKIP
 
-pkgname = tannoy-git
+pkgname = lamproom-tannoy-git
