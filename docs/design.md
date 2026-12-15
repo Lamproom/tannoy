@@ -51,7 +51,7 @@ flowchart LR
 
 | Crate | Role |
 |---|---|
-| [`bar-anchor`](https://github.com/NathanielInman/bar-anchor) | Anchoring and panel placement, shared by the waybar apps and pinned by tag in the root `Cargo.toml`. |
+| [`bar-anchor`](https://github.com/Lamproom/bar-anchor) | Anchoring and panel placement, shared by the waybar apps and pinned by tag in the root `Cargo.toml`. |
 | `tannoy-core` | The model, MPRIS parsing, the player pick, the daemon's state (`state::Model`: events in, effects out), the bar line, config, cover art, the socket protocol, the waybar reader and the swaync, dunst, mako and wpctl parsers. No D-Bus, no UI. |
 | `tannoy` | The `tannoy` binary: daemon, CLI and waybar module. Owns the threads, the sockets and the platform's player source (`source.rs`: MPRIS over zbus on Linux, SMTC on Windows, Music and Spotify on macOS), and carries out the model's effects (fetch a cover, send a bar line, signal waybar). |
 | `tannoy-board` | The Linux drawer: GTK4 on `gtk4-layer-shell`, overlay layer, namespace `tannoy`, holds the keyboard while open (`bar_anchor::outside`). |

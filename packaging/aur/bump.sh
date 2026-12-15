@@ -5,7 +5,7 @@
 set -euo pipefail
 ver=${1:?usage: bump.sh <version without v>}
 here=$(cd "$(dirname "$0")" && pwd)
-sums=$(gh release download "v$ver" -R NathanielInman/tannoy -p SHA256SUMS -O -)
+sums=$(gh release download "v$ver" -R Lamproom/tannoy -p SHA256SUMS -O -)
 sum() { awk -v f="tannoy-$1-unknown-linux-gnu.tar.gz" '$2 == f { print $1 }' <<<"$sums"; }
 x86=$(sum x86_64)
 arm=$(sum aarch64)

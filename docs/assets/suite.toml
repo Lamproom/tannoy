@@ -3,7 +3,7 @@
 # hero), so a change here reaches that README on its next build.
 
 name = "Tannoy"
-repo = "https://github.com/NathanielInman/tannoy"
+repo = "https://github.com/Lamproom/tannoy"
 language = "Rust"
 # Its module in packages/waybar/.config/waybar/config.jsonc.
 module = "custom/tannoy"
@@ -30,7 +30,7 @@ stow = ""
 # Install from a clean Arch machine, run in order.
 install = [
   "sudo pacman -S --needed gtk4 gtk4-layer-shell",
-  "git clone https://github.com/NathanielInman/tannoy.git ~/Sites/tannoy",
+  "git clone https://github.com/Lamproom/tannoy.git ~/Sites/tannoy",
   "cd ~/Sites/tannoy && cargo build --release",
   "install -Dm755 target/release/tannoy target/release/tannoy-board -t ~/.local/bin/",
 ]

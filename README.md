@@ -15,16 +15,16 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/NathanielInman/tannoy/actions/workflows/ci.yml"><img src="https://github.com/NathanielInman/tannoy/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/NathanielInman/tannoy/releases/latest"><img src="https://img.shields.io/github/v/release/NathanielInman/tannoy?color=88c0d0&amp;label=release" alt="Latest release"></a>
+  <a href="https://github.com/Lamproom/tannoy/actions/workflows/ci.yml"><img src="https://github.com/Lamproom/tannoy/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Lamproom/tannoy/releases/latest"><img src="https://img.shields.io/github/v/release/Lamproom/tannoy?color=88c0d0&amp;label=release" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/status-early%20(0.2)-ebcb8b" alt="Early, version 0.2">
   <img src="https://img.shields.io/badge/Arch%20%2B%20Hyprland%20first-Linux%20%C2%B7%20Wayland-a3be8c" alt="Arch and Hyprland first; Linux with Wayland">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b48ead" alt="MIT license"></a>
 </p>
 
 A tannoy is the station loudspeaker that tells the platform what is arriving.
-[Switchyard](https://github.com/NathanielInman/switchyard) dispatches your
-work, [Roundhouse](https://github.com/NathanielInman/roundhouse) says whether
+[Switchyard](https://github.com/Lamproom/switchyard) dispatches your
+work, [Roundhouse](https://github.com/Lamproom/roundhouse) says whether
 the machine is fit to run it, and Tannoy tells you what is playing.
 
 ## Why
@@ -88,7 +88,7 @@ Tannoy is at 0.3. It runs on Linux with Wayland (Windows and macOS are
 opens at the icon you clicked; under sway and niri it opens on the monitor
 you clicked, at the end of the bar that holds the module (left, center or
 right in waybar's config). It is not on the AUR yet; grab a tarball from the
-[releases](https://github.com/NathanielInman/tannoy/releases) (each one also
+[releases](https://github.com/Lamproom/tannoy/releases) (each one also
 carries the man page, shell completions, the systemd user unit and example
 configs in `examples/`) or build from source:
 
@@ -96,7 +96,7 @@ configs in `examples/`) or build from source:
 # Arch: the drawer's libraries
 sudo pacman -S --needed gtk4 gtk4-layer-shell
 
-git clone https://github.com/NathanielInman/tannoy
+git clone https://github.com/Lamproom/tannoy
 cd tannoy
 cargo build --release
 install -Dm755 target/release/tannoy target/release/tannoy-board -t ~/.local/bin/
@@ -310,8 +310,8 @@ own widgets.
 ## Siblings
 
 Tannoy is the fourth of a family, each one module in the bar you already
-have: [Switchyard](https://github.com/NathanielInman/switchyard) (builds and
-launches), [Roundhouse](https://github.com/NathanielInman/roundhouse) (the
+have: [Switchyard](https://github.com/Lamproom/switchyard) (builds and
+launches), [Roundhouse](https://github.com/Lamproom/roundhouse) (the
 machine) and Signal Box (credentials). They share `bar-anchor`, so every
 drawer opens from its own icon with the same motion, and the same `Anchor`
 JSON, so one could hand another a click. None of them needs the others.
