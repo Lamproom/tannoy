@@ -1,8 +1,10 @@
 <p align="center">
-  <img src="docs/assets/mark.svg" width="46" alt="">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Lamproom/brand/main/lockups/tannoy-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Lamproom/brand/main/lockups/tannoy-light.svg">
+    <img alt="Tannoy" src="https://raw.githubusercontent.com/Lamproom/brand/main/lockups/tannoy-dark.svg" height="64">
+  </picture>
 </p>
-
-<h1 align="center">Tannoy</h1>
 
 <p align="center">
   <img src="docs/assets/hero.svg" width="100%" alt="A floating waybar of frosted pills: workspaces with a glyph per open window, the window title, Tannoy's media pill with a small podcast cover and Slow Signals · Where the Night Trains…, cut at a word with a real ellipsis, then the lamps, audio, the desk pill with Logbook's mic and a drawer handle, the clock and the tray. A click on the cover opens the Tannoy drawer out of it: the podcast playing in Chrome with its scrub bar moving, previous and next, play and pause, and 15 second skips. A click on the forward skip jumps ahead and a click on pause stops it, dimming the bar pill. A click on the Spotify chip picks Spotify: the cover, the title and the bar pill swap to a song, the skips give way to shuffle and repeat toggles, an Auto chip appears, and play starts it. Do not disturb turns on: the bell turns amber, the bar keeps only a dim music glyph, and the drawer shrinks to say the title is hidden while its controls stay. Do not disturb turns off again, and a click outside closes the drawer.">
@@ -17,7 +19,7 @@
 <p align="center">
   <a href="https://github.com/Lamproom/tannoy/actions/workflows/ci.yml"><img src="https://github.com/Lamproom/tannoy/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/Lamproom/tannoy/releases/latest"><img src="https://img.shields.io/github/v/release/Lamproom/tannoy?color=88c0d0&amp;label=release" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/status-early%20(0.2)-ebcb8b" alt="Early, version 0.2">
+  <img src="https://img.shields.io/badge/status-early%20(0.3)-ebcb8b" alt="Early, version 0.3">
   <img src="https://img.shields.io/badge/Arch%20%2B%20Hyprland%20first-Linux%20%C2%B7%20Wayland-a3be8c" alt="Arch and Hyprland first; Linux with Wayland">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b48ead" alt="MIT license"></a>
 </p>
