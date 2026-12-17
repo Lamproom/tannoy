@@ -226,12 +226,30 @@ pub fn name_owner(conn: &Connection, name: &str) -> Option<String> {
 pub struct NoAnswer;
 
 /// What a call says when "no" is an answer too: an error reply (no such name,
-/// interface or property) is `None`, silence is [`NoAnswer`].
+/// interface or property) is `None`, silence is [`NoAnswer`]. zbus reports
+/// the standard error names (`UnknownInterface` from a daemon that is not
+/// the one asked about) as [`zbus::Error::FDO`], the rest as `MethodError`.
 fn answer(r: zbus::Result<Message>) -> Result<Option<Message>, NoAnswer> {
+    use zbus::fdo::Error as Fdo;
     match r {
         Ok(m) => Ok(Some(m)),
         Err(zbus::Error::MethodError(name, _, _))
             if name.as_str() != "org.freedesktop.DBus.Error.Timeout" =>
+        {
+            Ok(None)
+        }
+        Err(zbus::Error::FDO(e))
+            if !matches!(
+                *e,
+                Fdo::ZBus(_)
+                    | Fdo::NoReply(_)
+                    | Fdo::Timeout(_)
+                    | Fdo::TimedOut(_)
+                    | Fdo::Disconnected(_)
+                    | Fdo::IOError(_)
+                    | Fdo::NoServer(_)
+                    | Fdo::LimitsExceeded(_)
+            ) =>
         {
             Ok(None)
         }
@@ -306,4 +324,34 @@ pub fn read_dnd(
         return Ok(Some(("dunst", d)));
     }
     Ok(mako_modes(conn)?.map(|m| ("mako", tannoy_core::dnd::mako_dnd(&m, mako_mode))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_is_an_answer_and_silence_is_not() {
+        let fdo = |e| answer(Err(zbus::Error::FDO(Box::new(e))));
+        // Telegraph or mako asked for dunst's property.
+        let unknown = zbus::fdo::Error::UnknownInterface("org.dunstproject.cmd0".into());
+        assert_eq!(fdo(unknown).map(|m| m.is_none()), Ok(true));
+        let no_object = zbus::fdo::Error::UnknownObject("/fr/emersion/Mako".into());
+        assert_eq!(fdo(no_object).map(|m| m.is_none()), Ok(true));
+        assert_eq!(
+            fdo(zbus::fdo::Error::NoReply(String::new())).err(),
+            Some(NoAnswer)
+        );
+        assert_eq!(
+            fdo(zbus::fdo::Error::Timeout(String::new())).err(),
+            Some(NoAnswer)
+        );
+        assert_eq!(
+            answer(Err(zbus::Error::InputOutput(
+                std::io::Error::other("gone").into()
+            )))
+            .err(),
+            Some(NoAnswer)
+        );
+    }
 }
