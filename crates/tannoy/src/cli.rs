@@ -559,7 +559,7 @@ fn bus_checks(cfg: &Config) -> bool {
                 Ok(None) => check(
                     None,
                     "do not disturb",
-                    "no swaync, dunst or mako running; counts as off",
+                    "no swaync, Telegraph, dunst or mako running; counts as off",
                 ),
                 Err(crate::dbus::NoAnswer) => {
                     failed = true;

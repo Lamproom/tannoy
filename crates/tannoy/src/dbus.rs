@@ -294,6 +294,20 @@ fn get_prop(
         .map(|v| mvalue(&v)))
 }
 
+/// Telegraph's do not disturb; `None` when the notification daemon is not
+/// Telegraph.
+fn telegraph_dnd(conn: &Connection) -> Result<Option<bool>, NoAnswer> {
+    use tannoy_core::dnd::{NOTIFICATIONS, TELEGRAPH_IFACE, TELEGRAPH_PATH};
+    let v = get_prop(
+        conn,
+        NOTIFICATIONS,
+        TELEGRAPH_PATH,
+        TELEGRAPH_IFACE,
+        "DoNotDisturb",
+    )?;
+    Ok(v.and_then(|v| v.as_bool()))
+}
+
 /// dunst's pause; `None` when the notification daemon is not dunst.
 fn dunst_paused(conn: &Connection) -> Result<Option<bool>, NoAnswer> {
     use tannoy_core::dnd::{DUNST_IFACE, DUNST_PATH, NOTIFICATIONS};
@@ -308,8 +322,8 @@ fn mako_modes(conn: &Connection) -> Result<Option<MValue>, NoAnswer> {
     get_prop(conn, NOTIFICATIONS, MAKO_PATH, MAKO_IFACE, "Modes")
 }
 
-/// The running notification daemon and its do not disturb: swaync, dunst
-/// or mako, whichever answers. `None` when none of them runs.
+/// The running notification daemon and its do not disturb: swaync,
+/// Telegraph, dunst or mako, whichever answers. `None` when none of them runs.
 pub fn read_dnd(
     conn: &Connection,
     mako_mode: &str,
@@ -319,6 +333,9 @@ pub fn read_dnd(
     }
     if !has_owner(conn, tannoy_core::dnd::NOTIFICATIONS)? {
         return Ok(None);
+    }
+    if let Some(d) = telegraph_dnd(conn)? {
+        return Ok(Some(("telegraph", d)));
     }
     if let Some(d) = dunst_paused(conn)? {
         return Ok(Some(("dunst", d)));

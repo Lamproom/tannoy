@@ -13,7 +13,7 @@ for whatever you change.
   macOS helpers (`smtc.rs`, `macos.rs`), the player pick
   (`pick.rs`), the daemon's state and its transitions (`state.rs`: what
   happened in, effects out), the bar line (`bar.rs`), config, cover art, the
-  socket protocol, the waybar reader and the swaync, dunst, mako and wpctl
+  socket protocol, the waybar reader and the swaync, Telegraph, dunst, mako and wpctl
   parsers. No D-Bus, no UI.
 - `tannoy`: the daemon (`daemon.rs`: threads and sockets around
   `state::Model`), the CLI and the waybar module (one binary, `tannoy`).
@@ -45,7 +45,7 @@ change it there and copy it back.
 
 Parsers are pure functions over plain data and are tested against real
 samples in `crates/tannoy-core/fixtures/` (busctl `GetAll` dumps, a busctl
-monitor captures of swaync, dunst and mako, wpctl output). D-Bus values become
+monitor captures of swaync, Telegraph, dunst and mako, wpctl output). D-Bus values become
 `MValue`s in `dbus.rs`; everything after that is testable without a bus.
 Add a recorded sample when you touch a parser.
 
@@ -84,7 +84,7 @@ with `[art] signal = 0` keeps a dev daemon from signalling the real waybar.
   run different tools alongside it; the only things it sends are the player
   controls the user asks for, waybar's redraw signal and the user's own
   `output.command`.
-- The notification daemon (swaync, dunst, mako) is optional. None running
+- The notification daemon (swaync, Telegraph, dunst, mako) is optional. None running
   means do not disturb is off, never an error.
 
 ## When behavior changes

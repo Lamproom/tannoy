@@ -1,8 +1,11 @@
-//! Do not disturb from dunst and mako (swaync has its own signals, in
-//! `swaync.rs`). All three own `org.freedesktop.Notifications`, so only one
-//! runs at a time, and each is told apart by its own interface. Tannoy only
-//! reads these; it never sets them.
+//! Do not disturb from Telegraph, dunst and mako (swaync has its own
+//! signals, in `swaync.rs`). All four own `org.freedesktop.Notifications`,
+//! so only one runs at a time, and each is told apart by its own interface.
+//! Tannoy only reads these; it never sets them.
 //!
+//! - Telegraph: the `DoNotDisturb` property of
+//!   `io.github.nathanielinman.Telegraph` on `/org/freedesktop/Notifications`,
+//!   announced with PropertiesChanged.
 //! - dunst: the `paused` property of `org.dunstproject.cmd0` on
 //!   `/org/freedesktop/Notifications`, announced with PropertiesChanged.
 //! - mako: do not disturb is a mode the user defines (usually
@@ -11,15 +14,26 @@
 //!   be read again.
 //!
 //! Recorded with `busctl --json=short monitor` and `get-property` against
-//! dunst 1.13.2 and mako 1.11.0 on a private bus.
+//! Telegraph 0.1.0, dunst 1.13.2 and mako 1.11.0 on a private bus.
 
 use crate::mpris::{MValue, Props, from_busctl};
 
 pub const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 pub const DUNST_PATH: &str = "/org/freedesktop/Notifications";
+pub const TELEGRAPH_PATH: &str = "/org/freedesktop/Notifications";
+pub const TELEGRAPH_IFACE: &str = "io.github.nathanielinman.Telegraph";
 pub const DUNST_IFACE: &str = "org.dunstproject.cmd0";
 pub const MAKO_PATH: &str = "/fr/emersion/Mako";
 pub const MAKO_IFACE: &str = "fr.emersion.Mako";
+
+/// Telegraph's do not disturb from a PropertiesChanged signal, or `None`
+/// for any other.
+pub fn telegraph_dnd(iface: &str, changed: &Props) -> Option<bool> {
+    if iface != TELEGRAPH_IFACE {
+        return None;
+    }
+    changed.get("DoNotDisturb")?.as_bool()
+}
 
 /// dunst's pause from a PropertiesChanged signal, or `None` for any other.
 pub fn dunst_paused(iface: &str, changed: &Props) -> Option<bool> {
@@ -74,6 +88,17 @@ mod tests {
             .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
             .filter_map(|m| properties_changed_from_busctl(&m["payload"]))
             .collect()
+    }
+
+    #[test]
+    fn recorded_telegraph_dnd() {
+        // `telegraph dnd on`, then `off`.
+        let sigs = signals(include_str!("../fixtures/telegraph-signals.jsonl"));
+        let seen: Vec<Option<bool>> = sigs.iter().map(|(i, c, _)| telegraph_dnd(i, c)).collect();
+        assert_eq!(seen, vec![Some(true), Some(false)]);
+        // Neither is dunst's, though both arrive on the same path.
+        assert!(sigs.iter().all(|(i, c, _)| dunst_paused(i, c).is_none()));
+        assert_eq!(telegraph_dnd(DUNST_IFACE, &sigs[0].1), None);
     }
 
     #[test]

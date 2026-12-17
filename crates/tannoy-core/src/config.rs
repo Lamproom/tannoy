@@ -49,7 +49,7 @@ impl Default for BarConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct DndConfig {
-    /// While swaync's do not disturb is on, keep the title, artist and cover
+    /// While do not disturb is on, keep the title, artist and cover
     /// off the bar (and out of the drawer), so they stay off screen shares.
     pub hide: bool,
     /// Text after `bar.icon_hidden` while hidden.

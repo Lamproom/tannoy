@@ -1,5 +1,5 @@
-//! The Linux desktop around the bar: do not disturb from swaync, dunst or
-//! mako (from their signals), screen shares from Hyprland's event socket,
+//! The Linux desktop around the bar: do not disturb from swaync, Telegraph,
+//! dunst or mako (from their signals), screen shares from Hyprland's event socket,
 //! and the signal that makes waybar's image module read the cover again.
 //! Tannoy reads these and changes nothing outside itself.
 
@@ -114,7 +114,8 @@ fn watch_dnd(d: Shared, conn: Connection) -> Result<()> {
     Err(anyhow!("the session bus closed"))
 }
 
-/// dunst's pause or mako's modes, from PropertiesChanged on `path`. mako
+/// Telegraph's do not disturb, dunst's pause or mako's modes, from
+/// PropertiesChanged on `path` (Telegraph and dunst share one). mako
 /// sends only the name of what changed, so its modes are read again on a
 /// helper thread, never while this stream waits.
 fn watch_notifier(d: Shared, conn: Connection, path: &str) -> Result<()> {
@@ -133,7 +134,9 @@ fn watch_notifier(d: Shared, conn: Connection, path: &str) -> Result<()> {
             continue;
         };
         let props = dbus::props(&changed);
-        if let Some(paused) = dnd::dunst_paused(&iface, &props) {
+        if let Some(on) = dnd::telegraph_dnd(&iface, &props) {
+            set_dnd(&d, on);
+        } else if let Some(paused) = dnd::dunst_paused(&iface, &props) {
             set_dnd(&d, paused);
         } else if dnd::mako_modes_changed(&iface, &props, &invalidated) {
             let d = d.clone();

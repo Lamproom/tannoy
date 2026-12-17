@@ -39,7 +39,7 @@ this is the spec.
 ```mermaid
 flowchart LR
   P["MPRIS players"] -- "PropertiesChanged, Seeked" --> D["tannoy daemon"]
-  S["swaync, dunst or mako"] -- "SubscribeV2, PropertiesChanged" --> D
+  S["swaync, Telegraph, dunst or mako"] -- "SubscribeV2, PropertiesChanged" --> D
   Y["Hyprland event socket"] -- "screencast" --> D
   N["dbus-daemon"] -- "NameOwnerChanged" --> D
   D <-- "local socket, JSON lines" --> B["tannoy-board (GTK4 layer-shell)"]
@@ -52,7 +52,7 @@ flowchart LR
 | Crate | Role |
 |---|---|
 | [`bar-anchor`](https://github.com/Lamproom/bar-anchor) | Anchoring and panel placement, shared by the waybar apps and pinned by tag in the root `Cargo.toml`. |
-| `tannoy-core` | The model, MPRIS parsing, the player pick, the daemon's state (`state::Model`: events in, effects out), the bar line, config, cover art, the socket protocol, the waybar reader and the swaync, dunst, mako and wpctl parsers. No D-Bus, no UI. |
+| `tannoy-core` | The model, MPRIS parsing, the player pick, the daemon's state (`state::Model`: events in, effects out), the bar line, config, cover art, the socket protocol, the waybar reader and the swaync, Telegraph, dunst, mako and wpctl parsers. No D-Bus, no UI. |
 | `tannoy` | The `tannoy` binary: daemon, CLI and waybar module. Owns the threads, the sockets and the platform's player source (`source.rs`: MPRIS over zbus on Linux, SMTC on Windows, Music and Spotify on macOS), and carries out the model's effects (fetch a cover, send a bar line, signal waybar). |
 | `tannoy-board` | The Linux drawer: GTK4 on `gtk4-layer-shell`, overlay layer, namespace `tannoy`, holds the keyboard while open (`bar_anchor::outside`). |
 
@@ -107,7 +107,7 @@ everywhere.
 | Raise | `Raise` where the player has it | no | AppleScript `activate` |
 | Socket | Unix socket, 0600 | localhost TCP port and a random token in `%LOCALAPPDATA%\tannoy\run\tannoy.port`; a client's first line is `AUTH <token>` | Unix socket, 0600 |
 | Lock | `flock` | the lock file opened with no sharing | `flock` |
-| Do not disturb, screen shares | swaync, dunst, mako; Hyprland | not yet | not yet |
+| Do not disturb, screen shares | swaync, Telegraph, dunst, mako; Hyprland | not yet | not yet |
 | Bar and drawer | waybar module, layer-shell drawer | not yet: `tannoy status` and the media commands | not yet: `tannoy status` and the media commands |
 | Config reload | inotify | `tannoy restart` | `tannoy restart` |
 
@@ -142,7 +142,7 @@ method call limited to 3 seconds) and six signal streams:
 | `PropertiesChanged` | path `/org/mpris/MediaPlayer2` | `Metadata`, `PlaybackStatus`, `Rate`, `Shuffle`, `LoopStatus`, `Can*` on the Player interface; `Identity`, `DesktopEntry` and `CanRaise` on the root interface. An invalidated property makes the daemon read the player again. |
 | `Seeked` | `org.mpris.MediaPlayer2.Player` | The new position. |
 | `SubscribeV2`, `Subscribe` | `org.erikreider.swaync.cc` | swaync's do not disturb (the second argument). |
-| `PropertiesChanged` | path `/org/freedesktop/Notifications` | dunst's `paused` on `org.dunstproject.cmd0`. |
+| `PropertiesChanged` | path `/org/freedesktop/Notifications` | Telegraph's `DoNotDisturb` on `io.github.nathanielinman.Telegraph`, or dunst's `paused` on `org.dunstproject.cmd0`. |
 | `PropertiesChanged` | path `/fr/emersion/Mako` | mako's `Modes` invalidated: read again on a helper thread. |
 
 Signals carry the sender's unique name (`:1.39`), so loading a player first
@@ -298,6 +298,7 @@ told apart by its own interface (`tannoy_core::swaync`, `tannoy_core::dnd`):
 | Daemon | Read at startup and when it appears | Then follows |
 |---|---|---|
 | swaync | `GetDnd` on `org.erikreider.swaync.cc` | `SubscribeV2` (or `Subscribe`), the second argument |
+| Telegraph | `DoNotDisturb` on `io.github.nathanielinman.Telegraph` | PropertiesChanged with `DoNotDisturb` |
 | dunst | `paused` on `org.dunstproject.cmd0` | PropertiesChanged with `paused` |
 | mako | `Modes` on `fr.emersion.Mako`: on when it has `dnd.mako_mode` | PropertiesChanged invalidating `Modes`, then `Modes` again |
 

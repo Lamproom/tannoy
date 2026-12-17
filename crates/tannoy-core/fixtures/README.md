@@ -12,4 +12,5 @@ and `wpctl`:
 | `wpctl-inspect-bluetooth.txt`, `wpctl-volume.txt` | `wpctl inspect @DEFAULT_AUDIO_SINK@` and `wpctl get-volume` with a Bluetooth speaker as the default sink |
 | `hyprland-screencast.txt` | The `screencast` and `screencastv2` lines Hyprland 0.57 wrote to `.socket2.sock` while `wf-recorder` ran for 3 seconds (a pair per monitor), then `grim` took a screenshot (nothing) |
 | `dunst-signals.jsonl` | `busctl --json=short monitor` of dunst 1.13.2 on a private bus during `dunstctl set-paused true` then `false` |
+| `telegraph-signals.jsonl` | `busctl --json=short monitor` of Telegraph 0.1.0 on a private bus during `telegraph dnd on` then `off` |
 | `mako-signals.jsonl`, `mako-modes-dnd.json`, `mako-modes-default.json` | mako 1.11.0 on a private bus: the PropertiesChanged signals for `makoctl mode -a do-not-disturb` then `-r`, and `busctl get-property ... Modes` in each state |

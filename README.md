@@ -52,8 +52,8 @@ script is what Tannoy replaces.
 - **Cover art in the bar.** `file://` covers (Chrome, local players) and
   `https://` ones (Spotify) are cached on disk, and a waybar `image` module
   shows them. The daemon tells waybar when the cover changes; nothing polls.
-- **Private on a screen share.** While do not disturb is on (swaync, dunst
-  or mako), the bar
+- **Private on a screen share.** While do not disturb is on (swaync,
+  Telegraph, dunst or mako), the bar
   shows a dim music glyph instead of the title, the cover goes away, and the
   drawer says why. Under Hyprland a screen share does the same on its own,
   so you don't have to remember do not disturb before you share
@@ -128,6 +128,7 @@ running and stops without an error: either way one daemon runs.
 The drawer's output row reads the default device with `wpctl` (PipeWire).
 Do not disturb comes from whichever notification daemon runs:
 [swaync](https://github.com/ErikReider/SwayNotificationCenter),
+[Telegraph](https://github.com/Lamproom/telegraph),
 [dunst](https://dunst-project.org) (paused) or
 [mako](https://github.com/emersion/mako) (a `do-not-disturb` mode, or the
 one `dnd.mako_mode` names). With none of them, do not disturb counts as off.

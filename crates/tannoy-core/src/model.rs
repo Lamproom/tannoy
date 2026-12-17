@@ -204,7 +204,7 @@ pub struct Snapshot {
     pub active: Option<String>,
     /// The user's pick (a player key), kept even while that player is gone.
     pub picked: Option<String>,
-    /// swaync's do not disturb.
+    /// The notification daemon's do not disturb.
     pub dnd: bool,
     /// Titles are hidden: do not disturb with `dnd.hide`, or a screen share
     /// with `dnd.screen_share`.
