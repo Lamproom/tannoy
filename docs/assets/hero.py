@@ -342,7 +342,7 @@ hero.view(kit.View(VIEW_X, 1080 - (VIEW_R - VIEW_X) * kit.CANVAS_H / kit.CANVAS_
 # Neovide, which has the focus (the bar's title, ~/Sites/ledger): the
 # podcast plays in a Chrome tab on workspace 1.
 NX, NY, NW, NH = 900, 548, 520, 452
-hero.window(NX, NY, NW, NH, "~/Sites/ledger")
+hero.window(NX, NY, NW, NH, "neovide \u00b7 ~/Sites/ledger")
 svg: Svg = hero.svg
 CODE = [
     ("// Reconcile the month's statements against the ledger.", DIM),
