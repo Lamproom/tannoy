@@ -85,11 +85,18 @@ and brings the player's window forward, for players that offer it over MPRIS
 
 ## Install
 
+**On Arch**, add [Lamproom/pkgbuilds](https://github.com/Lamproom/pkgbuilds#install) to your paru config once, then:
+
+```sh
+paru -Sy --pkgbuilds && paru -S lamproom-tannoy-bin
+tannoy doctor
+```
+
 Tannoy is at 0.4. It runs on Linux with Wayland (Windows and macOS are
 [experiments](#windows-and-macos)). Under Hyprland the drawer
 opens at the icon you clicked; under sway and niri it opens on the monitor
 you clicked, at the end of the bar that holds the module (left, center or
-right in waybar's config). It is not on the AUR yet; grab a tarball from the
+right in waybar's config). Elsewhere, grab a tarball from the
 [releases](https://github.com/Lamproom/tannoy/releases) (each one also
 carries the man page, shell completions, the systemd user unit and example
 configs in `examples/`) or build from source:

@@ -38,8 +38,7 @@ releases go through bar-anchor's shared release workflow
 (`.github/workflows/release.yml` calls it after the tests and `tools/e2e.sh`).
 A release is a `build: X.Y.Z` commit (the workspace version and the lock)
 with its notes in `docs/releases/X.Y.Z.md`, written for users, then the tag
-`vX.Y.Z`; the release fails without the notes. `packaging/aur/README.md` has
-the AUR bump that follows.
+`vX.Y.Z`; the release fails without the notes.
 `.githooks/pre-push` is a verbatim copy of bar-anchor's `tools/pre-push`:
 change it there and copy it back.
 
@@ -120,3 +119,17 @@ here are frozen: keep them compiling, add nothing to them.
 - A test that needs something one platform has (a Linux-only binary, Unix
   socket behavior, a POSIX shell, a path layout) is gated with `#[cfg(...)]`
   or skips elsewhere.
+
+## The installed copy
+
+This desk runs the released package, `lamproom-tannoy-bin` from
+[Lamproom/pkgbuilds](https://github.com/Lamproom/pkgbuilds), in `/usr/bin`. After a
+release is published:
+
+```sh
+gh workflow run update.yml -R Lamproom/pkgbuilds   # or wait up to two hours
+paru -Sy --pkgbuilds && paru -S lamproom-tannoy-bin
+```
+
+Never copy a build into `~/.local/bin`: a shell would find that one and the
+bar the other. Test a build from `target/`, isolated as above.
