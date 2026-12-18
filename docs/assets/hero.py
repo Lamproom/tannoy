@@ -336,7 +336,7 @@ hero = kit.Hero(T, STILL, ALT, changes={
 # The camera: the media pill, the drawer above it, the lamps and the bell
 # that do not disturb crosses out; its edges fall between the window title
 # and the media pill, and between the desk pill and Timetable's clock.
-VIEW_X, VIEW_R = 390.0, 1462.0
+VIEW_X, VIEW_R = 426.0, 1462.0
 hero.view(kit.View(VIEW_X, 1080 - (VIEW_R - VIEW_X) * kit.CANVAS_H / kit.CANVAS_W, VIEW_R - VIEW_X))
 
 # Neovide, which has the focus (the bar's title, ~/ledger): the
