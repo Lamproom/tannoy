@@ -39,7 +39,7 @@ jobs:
           PYTHON=/usr/bin/python3 tools/e2e.sh target/debug/tannoy
 
   # Build, package, checksum and publish: the release every drawer app
-  # shares. The AUR packages are bumped by hand (packaging/aur/bump.sh).
+  # shares. Lamproom/pkgbuilds takes it from there.
   release:
     needs: check
     uses: Lamproom/bar-anchor/.github/workflows/release.yml@v0.4.1
