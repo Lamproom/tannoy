@@ -8,7 +8,7 @@ Tannoy drawer out of it. A click on the 15 second skip jumps ahead, a click
 on pause stops it and dims the media pill. A click on the Spotify chip
 picks Spotify: the song takes the drawer and the pill, the skips give way
 to shuffle and repeat, and an Auto chip appears; play starts it. Do not
-disturb comes on: the bell steps out of the desk drawer, the pill keeps only
+disturb comes on: Telegraph's bell crosses out, the pill keeps only
 a music glyph and the drawer says the title is hidden while its controls
 stay. Do not disturb goes off again, and a click outside closes the drawer.
 
@@ -313,7 +313,7 @@ STILL = 2.0  # reduced motion: the drawer open on the podcast
 
 # The README's alt text says the same.
 ALT = (
-    "A dark desktop with Neovide open on ~/Sites/ledger, under a floating waybar of frosted pills: Tannoy's media "
+    "A dark desktop with Neovide open on ~/ledger, under a floating waybar of frosted pills: Tannoy's media "
     "pill with a small podcast cover and Slow Signals \u00b7 Where the Night Trains\u2026, cut at a word with a real "
     "ellipsis, then the lamps, the volume and the desk pill. A click on the cover opens the Tannoy drawer out of "
     "it: the podcast playing in Chrome with its cover, title and show, a scrub bar and its clock, 15 second skips "
@@ -322,27 +322,27 @@ ALT = (
     "A click on the forward skip jumps 15 seconds ahead and a click on pause stops it, dimming the bar's pill. A "
     "click on the Spotify chip picks Spotify: the cover, the title and the bar's pill swap to Marlow Fen's Paper "
     "Lanterns, shuffle and repeat take the skips' places, an Auto chip appears, and a click on play starts it. "
-    "Do not disturb comes on: its amber bell steps out of the desk pill, the media pill keeps only a music glyph, "
+    "Do not disturb comes on: Telegraph's bell in the desk pill crosses out, the media pill keeps only a music glyph, "
     "and the drawer shrinks to say the title is hidden while its controls stay. Do not disturb goes off again, "
     "and a click on the editor closes the drawer."
 )
 
 hero = kit.Hero(T, STILL, ALT, changes={
+    "hyprland/window": [(0.0, "home-ledger")],
     "custom/tannoy": [(0.0, "podcast"), (CLICK_PAUSE + LAG, "podcast-paused"), (CLICK_CHIP + LAG, "paused"),
                       (CLICK_PLAY + LAG, "playing"), (DND_ON, "hidden"), (DND_OFF, "playing"), (RESET, "podcast")],
-    "custom/silence-notifications": [(DND_ON, "on"), (DND_OFF, "off")],
-    "custom/silence-notifications#on": [(DND_ON, "on"), (DND_OFF, "off")],
+    "custom/telegraph": [(DND_ON, "quiet-dnd"), (DND_OFF, "quiet")],
 })
 # The camera: the media pill, the drawer above it, the lamps and the bell
-# that do not disturb brings out; its right edge falls between the desk
-# pill and Timetable's clock.
-VIEW_X, VIEW_R = 440.0, 1462.0
+# that do not disturb crosses out; its edges fall between the window title
+# and the media pill, and between the desk pill and Timetable's clock.
+VIEW_X, VIEW_R = 390.0, 1462.0
 hero.view(kit.View(VIEW_X, 1080 - (VIEW_R - VIEW_X) * kit.CANVAS_H / kit.CANVAS_W, VIEW_R - VIEW_X))
 
-# Neovide, which has the focus (the bar's title, ~/Sites/ledger): the
+# Neovide, which has the focus (the bar's title, ~/ledger): the
 # podcast plays in a Chrome tab on workspace 1.
 NX, NY, NW, NH = 900, 548, 520, 452
-hero.window(NX, NY, NW, NH, "neovide \u00b7 ~/Sites/ledger")
+hero.window(NX, NY, NW, NH, "neovide \u00b7 ~/ledger")
 svg: Svg = hero.svg
 CODE = [
     ("// Reconcile the month's statements against the ledger.", DIM),
