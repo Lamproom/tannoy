@@ -12,6 +12,7 @@ icon_playing = ""             # a glyph before the text while playing, e.g. ""
 icon_paused = ""              # and while paused
 icon_hidden = "\U000F075A"    # what do not disturb leaves in the bar (md-music)
 progress = false              # classes for a progress line under the title (waybar-progress.css draws it)
+cover = false                 # send the cover with the title, for a waybar 0.16 module with "icon": true
 namespace = "waybar"          # the bar's layer-shell namespace, for anchoring
 
 [dnd]

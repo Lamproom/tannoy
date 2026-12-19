@@ -280,6 +280,16 @@ steps), and sends only the bar line: the drawer and the cover are not touched.
 Every refresh wakes it to work that out again. It sleeps until then while
 there is no next step: paused, hidden, no length, at the end, or off.
 
+With `bar.cover = true` (off by default) every text that is not empty starts
+with the cover in waybar's icon notation, `\0icon\1f<path>\n` with literal
+backslashes, which a custom module with `"icon": true` shows before its text
+(waybar 0.16). It is the path `tannoy art` prints, so never a cover while
+hidden. Without one it is `blank.png` in the cache directory, clear and 1 by
+64 pixels, written when the daemon starts: waybar keeps showing the last
+picture when a text names none. A path with a character that markup or the
+notation would misread counts as no cover. Since a web page writes titles,
+`\0icon` in one is broken up, whether or not `bar.cover` is on.
+
 The text is `artist`, `bar.separator` and `title` (or whichever exists),
 shortened by `tannoy_core::text::ellipsize`: at most `bar.max_chars`
 characters, cut at the last word boundary with `…`, with a dangling
@@ -570,6 +580,8 @@ are microseconds, times are Unix seconds.
 | `dnd.screen_share` | `true` | Hide title and cover while the screen is shared (Hyprland) |
 | `dnd.mako_mode` | `"do-not-disturb"` | The mako mode that means do not disturb |
 | `art.enabled` | `true` | Cache covers for `tannoy art` and the drawer |
+| `bar.cover` | `false` | the cover at the front of the bar text, for a waybar module with `"icon": true` |
+| `bar.progress` | `false` | the `progress` and `progress-N` classes |
 | `art.signal` | `12` | `SIGRTMIN+N` sent to waybar on a cover change; `0` sends nothing |
 | `art.fallback` | `"none"` | No cover: `none`, `player` (app icon) or an image path |
 | `art.timeout` | `5` | Seconds for an https download |

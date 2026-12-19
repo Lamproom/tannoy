@@ -468,8 +468,8 @@ impl Model {
     /// The bar line at `now`, when it changed. Between refreshes only the
     /// progress does, every [`Model::next_tick`] seconds.
     pub fn tick(&mut self, now: f64) -> Option<String> {
-        let with_art = self.art_line.is_some();
-        let mut line = crate::bar::line_with(&self.snap, &self.cfg, with_art, now);
+        let art = self.art_line.as_deref();
+        let mut line = crate::bar::line_with(&self.snap, &self.cfg, art, now);
         if self.nudge && self.snap.hidden && !line.text.is_empty() {
             // A zero-width space: the bar redraws and looks the same.
             line.text.push('\u{200b}');

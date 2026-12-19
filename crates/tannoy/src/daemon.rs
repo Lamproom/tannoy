@@ -694,6 +694,9 @@ pub fn run() -> Result<i32> {
         #[cfg(target_os = "linux")]
         bus,
     });
+    if let Err(e) = art::write_blank() {
+        eprintln!("tannoy: no blank cover: {e}");
+    }
     // Watch first, then scan, so nothing that changes in between is lost.
     d.source.watch(&d);
     #[cfg(target_os = "linux")]

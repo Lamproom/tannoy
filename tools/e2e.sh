@@ -156,6 +156,16 @@ run pick daft
 printf '[art]\nsignal = 0\n' > "$TANNOY_CONFIG_DIR/config.toml"
 expect "and goes when it is turned off" '! bar | grep -q progress'
 
+printf '[art]\nsignal = 0\n[bar]\ncover = true\n' > "$TANNOY_CONFIG_DIR/config.toml"
+# The cover's path out of the bar text, as waybar reads it.
+pic='bar | jq -r .text | grep -oP "^\\\\0icon\\\\1f\\K.*(?=\\\\nDaft Punk)"'
+expect "the cover comes with the text" '[[ $(eval "$pic") == "$("$tannoy" art)" ]]'
+printf '[art]\nsignal = 0\nenabled = false\n[bar]\ncover = true\n' > "$TANNOY_CONFIG_DIR/config.toml"
+expect "and a blank one when there is none" \
+  '[[ $(eval "$pic") == "$TANNOY_CACHE_DIR/blank.png" && -s $(eval "$pic") ]]'
+printf '[art]\nsignal = 0\n' > "$TANNOY_CONFIG_DIR/config.toml"
+expect "and neither when it is off" 'bar | jq -e ".text == \"Daft Punk · Instant Crush\""'
+
 old=$(pgrep -f "^$tannoy daemon")
 run restart
 expect "restart replaces the daemon" \

@@ -10,6 +10,10 @@
 //! `progress-N`, N the percentage played in steps of [`PROGRESS_STEP`]:
 //! waybar has no progress bar for a custom module, so its CSS draws one
 //! (`packaging/examples/waybar-progress.css`).
+//!
+//! With `bar.cover` the text starts with the cover's path in waybar's own
+//! icon notation (`\0icon\1f<path>\n`, with literal backslashes), so one
+//! custom module shows both and its CSS can style them as one.
 
 use crate::config::Config;
 use crate::model::{Player, Snapshot, Status};
@@ -64,6 +68,25 @@ pub fn label(artist: &str, title: &str, sep: &str) -> String {
     }
 }
 
+/// What opens an icon in a waybar text.
+const ICON: &str = r"\0icon\1f";
+
+/// The cover for the front of a bar text, or the blank one. A path that
+/// would need escaping (it is inside markup) counts as none.
+fn cover(art: Option<&str>) -> String {
+    let path = art
+        .filter(|p| p.starts_with('/') && !p.contains(['&', '<', '>', '\\', '\n', '\r']))
+        .map(String::from)
+        .unwrap_or_else(|| crate::paths::blank_cover().display().to_string());
+    format!(r"{ICON}{path}\n")
+}
+
+/// A track's text as markup. Waybar looks for icons in it, and a web page
+/// writes it: it must not name a file of its own.
+fn markup(text: &str) -> String {
+    escape(text).replace(r"\0icon", "\\0\u{200b}icon")
+}
+
 fn empty(class: &str, tooltip: &str) -> BarLine {
     BarLine {
         text: String::new(),
@@ -74,12 +97,12 @@ fn empty(class: &str, tooltip: &str) -> BarLine {
 }
 
 pub fn line(snap: &Snapshot, cfg: &Config) -> BarLine {
-    line_with(snap, cfg, art_path(snap, cfg).is_some(), snap.now)
+    line_with(snap, cfg, art_path(snap, cfg).as_deref(), snap.now)
 }
 
-/// The bar line, given whether the image module shows a cover (the daemon
+/// The bar line, given the cover that shows (the daemon
 /// works that out once per refresh, with its icon cache), at `now`.
-pub fn line_with(snap: &Snapshot, cfg: &Config, with_art: bool, now: f64) -> BarLine {
+pub fn line_with(snap: &Snapshot, cfg: &Config, art: Option<&str>, now: f64) -> BarLine {
     let Some(p) = snap.active_player() else {
         return empty("stopped", "Nothing is playing");
     };
@@ -93,6 +116,9 @@ pub fn line_with(snap: &Snapshot, cfg: &Config, with_art: bool, now: f64) -> Bar
                 text.push(' ');
             }
             text.push_str(&escape(&cfg.dnd.text));
+        }
+        if cfg.bar.cover && !text.is_empty() {
+            text.insert_str(0, &cover(None));
         }
         return BarLine {
             text,
@@ -117,11 +143,14 @@ pub fn line_with(snap: &Snapshot, cfg: &Config, with_art: bool, now: f64) -> Bar
         _ => &cfg.bar.icon_paused,
     };
     let mut text = String::new();
+    if cfg.bar.cover {
+        text.push_str(&cover(art));
+    }
     if !icon.is_empty() {
         text.push_str(icon);
         text.push(' ');
     }
-    text.push_str(&escape(&body));
+    text.push_str(&markup(&body));
 
     let mut tip = vec![];
     if !t.title.is_empty() {
@@ -141,7 +170,7 @@ pub fn line_with(snap: &Snapshot, cfg: &Config, with_art: bool, now: f64) -> Bar
     tip.push(format!("{}{state}", p.name));
     let class = p.status.as_str();
     let mut classes = vec![class.to_string()];
-    if with_art {
+    if art.is_some() {
         classes.push("with-art".into());
     }
     if let Some((_, position, length)) = progressing(snap, cfg, now) {
@@ -321,7 +350,7 @@ mod tests {
     #[test]
     fn progress_is_a_class_per_step() {
         let (mut s, mut cfg) = playing_with_progress();
-        let at = |s: &Snapshot, cfg: &Config, now| line_with(s, cfg, false, now).class;
+        let at = |s: &Snapshot, cfg: &Config, now| line_with(s, cfg, None, now).class;
         assert_eq!(at(&s, &cfg, 10.0), ["playing", "progress", "progress-24"]);
         assert_eq!(at(&s, &cfg, 12.1), ["playing", "progress", "progress-26"]);
         assert_eq!(at(&s, &cfg, 999.0), ["playing", "progress", "progress-100"]);
@@ -349,7 +378,7 @@ mod tests {
         // 25% at second 10; 26% is 2 seconds on, at any rate it plays.
         let wait = next_progress(&s, &cfg, 10.0).unwrap();
         assert!((wait - 2.02).abs() < 1e-6, "{wait}");
-        let class = |now| line_with(&s, &cfg, false, now).class.pop().unwrap();
+        let class = |now| line_with(&s, &cfg, None, now).class.pop().unwrap();
         assert_eq!(class(10.0 + wait), "progress-26");
         assert_eq!(next_progress(&s, &cfg, 999.0), None);
         assert_eq!(next_progress(&s, &Config::default(), 10.0), None);
@@ -370,6 +399,47 @@ mod tests {
             );
             assert!(css.contains(&rule), "no rule for {n}%");
         }
+    }
+
+    #[test]
+    fn the_cover_goes_along_with_the_text() {
+        let mut s = chrome();
+        let mut cfg = Config::default();
+        cfg.bar.cover = true;
+        let title = "StarTalk \u{b7} Why We Haven\u{2019}t Reached\u{2026}";
+        let icon = |path: &str, text: &str| format!(r"\0icon\1f{path}\n{text}");
+        assert_eq!(line(&s, &cfg).text, icon("/c/art/abc.png", title));
+        assert_eq!(line(&s, &cfg).class, ["paused", "with-art"]);
+        // None: a blank one, or the last would stay.
+        let blank = crate::paths::blank_cover().display().to_string();
+        s.art = None;
+        assert_eq!(line(&s, &cfg).text, icon(&blank, title));
+        assert_eq!(line(&s, &cfg).class, ["paused"]);
+        // Never the cover while hidden.
+        s.art = Some("/c/art/abc.png".into());
+        s.hidden = true;
+        assert_eq!(line(&s, &cfg).text, icon(&blank, &cfg.bar.icon_hidden));
+        // An empty text still hides the module.
+        cfg.bar.icon_hidden = String::new();
+        assert_eq!(line(&s, &cfg).text, "");
+        assert_eq!(line(&Snapshot::default(), &cfg).text, "");
+    }
+
+    #[test]
+    fn a_path_waybar_would_misread_is_no_cover() {
+        for p in ["art.png", "/a&b.png", r"/a\nb.png", "/a<b.png"] {
+            assert_eq!(cover(Some(p)), cover(None), "{p}");
+        }
+    }
+
+    #[test]
+    fn a_title_cannot_name_an_icon() {
+        let mut s = chrome();
+        s.players[0].track.title = r"\0icon\1f/etc/x.png\nHi".into();
+        let mut cfg = Config::default();
+        assert!(!line(&s, &cfg).text.contains(ICON));
+        cfg.bar.cover = true;
+        assert_eq!(line(&s, &cfg).text.matches(ICON).count(), 1);
     }
 
     #[test]

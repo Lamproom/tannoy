@@ -645,6 +645,8 @@ fn desktop_checks(cfg: &Config, snap: Option<&Snapshot>) -> bool {
                     },
                     if has_art {
                         "has `tannoy art`"
+                    } else if cfg.bar.cover {
+                        "the cover comes with it (bar.cover)"
                     } else {
                         "no image module runs `tannoy art`"
                     }

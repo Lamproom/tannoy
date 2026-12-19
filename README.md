@@ -273,8 +273,43 @@ release, and under `/usr/share/doc/lamproom-tannoy-bin/examples` on Arch) to
 It only shows the position; scroll on the module or open the drawer to seek.
 The line dims while paused, and is not there while the title is hidden or the
 player gives no length (a live stream). It starts after the cover, which is a
-module of its own. If a player buffers without saying so, the line is ahead by
+module of its own, unless both are [one module](#one-module). If a player buffers without saying so, the line is ahead by
 that much until the next seek, the next track or the next time the drawer opens.
+
+### One module
+
+Waybar 0.16 and later can show a picture in a custom module, so the cover and
+the text can be one module instead of two. That makes the pill one box to
+style, runs the progress line under the cover too, and gives the cover the
+text's clicks and scrolling. Turn it on in Tannoy's config:
+
+```toml
+[bar]
+cover = true
+```
+
+then take `image#tannoy-art` out of waybar's config and give the text module
+`icon`:
+
+```jsonc
+"custom/tannoy": {
+  "exec": "~/.local/bin/tannoy bar",
+  "icon": true,
+  "icon-size": 18,
+  "return-type": "json",
+  // ...the clicks as above
+}
+```
+
+```css
+#custom-tannoy { background: #282a2e; border: 1px solid #4c566a; border-radius: 10px; padding: 0 12px 0 3px; }
+#custom-tannoy.with-art { padding-left: 10px; }
+```
+
+Without a cover the module shows a clear picture a pixel wide, with waybar's
+8px (`icon-spacing`) after it, which is why the padding differs. Turn `cover`
+on only together with `icon`: without it the picture sits outside the pill, and
+an older waybar prints its path.
 
 ## Commands
 
@@ -307,6 +342,7 @@ icon_playing = ""      # a glyph before the text while playing, e.g. ""
 icon_paused = ""       # and while paused
 icon_hidden = "\U000F075A"  # what do not disturb leaves in the bar (md-music)
 progress = false       # a progress line under the title, see "Put it in your bar"
+cover = false          # the cover in the text module itself, see "One module"
 namespace = "waybar"   # the bar's layer-shell namespace
 
 [dnd]

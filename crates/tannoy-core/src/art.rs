@@ -486,6 +486,15 @@ pub fn player_icon(names: &[String]) -> Option<PathBuf> {
     None
 }
 
+/// Writes [`crate::paths::blank_cover`].
+pub fn write_blank() -> std::io::Result<()> {
+    crate::paths::private_dir(&crate::paths::cache_dir())?;
+    std::fs::write(
+        crate::paths::blank_cover(),
+        include_bytes!("../assets/blank.png"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

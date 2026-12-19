@@ -85,6 +85,12 @@ pub fn art_dir() -> PathBuf {
     cache_dir().join("art")
 }
 
+/// A clear picture a pixel wide, which `bar.cover` sends when there is no
+/// cover: waybar would keep showing the last one otherwise.
+pub fn blank_cover() -> PathBuf {
+    cache_dir().join("blank.png")
+}
+
 /// What `tannoy art` prints when there is no cover: a path that is never
 /// created, so waybar's image module hides itself.
 pub fn no_art() -> PathBuf {
