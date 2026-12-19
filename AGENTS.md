@@ -62,7 +62,8 @@ with `[art] signal = 0` keeps a dev daemon from signalling the real waybar.
 ## Rules
 
 - No subprocesses and no polling in the daemon. Metadata comes from
-  signals; the position is read only while the drawer is open.
+  signals; the position is read only while the drawer is open, and once
+  after the clock jumped for `bar.progress`, which is otherwise worked out.
 - Nothing may stall the bar stream. D-Bus calls have a 3 second timeout and
   run on helper or connection threads, never while a signal stream waits;
   downloads run on their own thread.

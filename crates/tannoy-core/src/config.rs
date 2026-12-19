@@ -29,6 +29,9 @@ pub struct BarConfig {
     pub icon_paused: String,
     /// What the bar shows instead of the title while do not disturb hides it.
     pub icon_hidden: String,
+    /// Give the bar module the classes that draw how far the track is
+    /// (`progress` and `progress-N`, see [`crate::bar`]).
+    pub progress: bool,
     /// The layer-shell namespace of the bar surface, used to find its edge.
     pub namespace: String,
 }
@@ -41,6 +44,7 @@ impl Default for BarConfig {
             icon_playing: String::new(),
             icon_paused: String::new(),
             icon_hidden: "\u{f075a}".into(),
+            progress: false,
             namespace: "waybar".into(),
         }
     }

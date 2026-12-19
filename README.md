@@ -42,7 +42,8 @@ script is what Tannoy replaces.
   appearing, its track or state changing, a seek. The bar redraws when
   something changes and costs nothing in between. The position is the one
   thing MPRIS never announces, so Tannoy reads it once a second while the
-  drawer is open and never otherwise.
+  drawer is open, and works it out from the last known one for the bar's
+  optional [progress line](#a-progress-line).
 - **The player you meant.** Every `org.mpris.MediaPlayer2.*` player is
   tracked. The bar, the media keys and the drawer all follow the player you
   **picked** while it is running, else the one that most recently started
@@ -246,6 +247,35 @@ hl.bind("XF86AudioNext", hl.dsp.exec_cmd("~/.local/bin/tannoy next"))
 hl.bind("XF86AudioPrev", hl.dsp.exec_cmd("~/.local/bin/tannoy previous"))
 ```
 
+### A progress line
+
+A 2px line along the bottom of the text module can show how far the track is.
+It is off until you turn it on in `~/.config/tannoy/config.toml`:
+
+```toml
+[bar]
+progress = true
+```
+
+The module then has the class `progress`, and `progress-0` to `progress-100`
+in steps of 2. Waybar has no progress bar for a custom module, so the CSS
+draws it: copy
+[`waybar-progress.css`](packaging/examples/waybar-progress.css) (also in each
+release, and under `/usr/share/doc/lamproom-tannoy-bin/examples` on Arch) to
+`~/.config/waybar/tannoy-progress.css` and import it at the top of waybar's
+`style.css`:
+
+```css
+@import "tannoy-progress.css";
+@define-color tannoy_progress #88c0d0; /* optional: your own color */
+```
+
+It only shows the position; scroll on the module or open the drawer to seek.
+The line dims while paused, and is not there while the title is hidden or the
+player gives no length (a live stream). It starts after the cover, which is a
+module of its own. If a player buffers without saying so, the line is ahead by
+that much until the next seek, the next track or the next time the drawer opens.
+
 ## Commands
 
 | Command | What it does |
@@ -276,6 +306,7 @@ separator = " · "
 icon_playing = ""      # a glyph before the text while playing, e.g. ""
 icon_paused = ""       # and while paused
 icon_hidden = "\U000F075A"  # what do not disturb leaves in the bar (md-music)
+progress = false       # a progress line under the title, see "Put it in your bar"
 namespace = "waybar"   # the bar's layer-shell namespace
 
 [dnd]
@@ -331,7 +362,9 @@ JSON, so one could hand another a click. None of them needs the others.
 The daemon holds one D-Bus connection and sleeps until a player, the
 notification daemon or Hyprland sends a signal. It starts no processes to sample anything. Cover downloads
 run on a helper thread with a timeout and never hold up the bar. With the
-drawer open it adds one `Position` read a second.
+drawer open it adds one `Position` read a second. `bar.progress` adds a bar
+redraw for every 2% of a playing track (about every 4 seconds in a 3 minute
+song, never more than one a second) and none while paused.
 
 ## Development
 

@@ -11,6 +11,7 @@ separator = " · "
 icon_playing = ""             # a glyph before the text while playing, e.g. ""
 icon_paused = ""              # and while paused
 icon_hidden = "\U000F075A"    # what do not disturb leaves in the bar (md-music)
+progress = false              # classes for a progress line under the title (waybar-progress.css draws it)
 namespace = "waybar"          # the bar's layer-shell namespace, for anchoring
 
 [dnd]

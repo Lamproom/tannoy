@@ -455,22 +455,37 @@ impl Model {
                 .or_insert_with(|| crate::bar::player_icon(p))
                 .clone()
         });
-        let mut line = crate::bar::line_with(&snap, cfg, art_line.is_some());
-        if self.nudge && snap.hidden && !line.text.is_empty() {
+        let new_art = art_line != self.art_line;
+        self.art_line = art_line;
+        self.snap = snap;
+        effects.extend(self.tick(now).map(Effect::Bar));
+        if new_art {
+            effects.push(Effect::SignalWaybar);
+        }
+        effects
+    }
+
+    /// The bar line at `now`, when it changed. Between refreshes only the
+    /// progress does, every [`Model::next_tick`] seconds.
+    pub fn tick(&mut self, now: f64) -> Option<String> {
+        let with_art = self.art_line.is_some();
+        let mut line = crate::bar::line_with(&self.snap, &self.cfg, with_art, now);
+        if self.nudge && self.snap.hidden && !line.text.is_empty() {
             // A zero-width space: the bar redraws and looks the same.
             line.text.push('\u{200b}');
         }
         let bar = serde_json::to_string(&line).unwrap_or_default();
-        if bar != self.bar_line {
-            self.bar_line = bar.clone();
-            effects.push(Effect::Bar(bar));
+        if bar == self.bar_line {
+            return None;
         }
-        if art_line != self.art_line {
-            self.art_line = art_line;
-            effects.push(Effect::SignalWaybar);
-        }
-        self.snap = snap;
-        effects
+        self.bar_line = bar.clone();
+        Some(bar)
+    }
+
+    /// Seconds until [`Model::tick`] has something new to say, or `None`
+    /// while only a refresh can.
+    pub fn next_tick(&self, now: f64) -> Option<f64> {
+        crate::bar::next_progress(&self.snap, &self.cfg, now)
     }
 }
 
@@ -548,6 +563,31 @@ mod tests {
     fn an_unchanged_refresh_does_nothing() {
         let (mut m, _) = with_chrome();
         assert_eq!(m.refresh(11.0, |_| None), vec![]);
+    }
+
+    #[test]
+    fn the_progress_moves_the_bar_between_refreshes() {
+        let (mut m, _) = with_chrome();
+        assert_eq!(m.next_tick(10.0), None);
+        let mut cfg = Config::default();
+        cfg.bar.progress = true;
+        assert!(m.reload(cfg, None));
+        // The fixture is paused: nothing to wait for.
+        m.refresh(10.0, |_| None);
+        assert!(m.bar_line().contains("\"progress\""));
+        assert_eq!(m.next_tick(10.0), None);
+        m.properties(":1.39", mpris::PLAYER_IFACE, &status("Playing"), 11.0);
+        m.refresh(11.0, |_| None);
+        let wait = m.next_tick(11.0).unwrap();
+        assert_eq!(m.tick(11.0 + wait / 2.0), None);
+        let line = m.tick(11.0 + wait).unwrap();
+        assert_eq!(line, m.bar_line());
+        assert_eq!(m.tick(11.0 + wait), None);
+        // Hidden, it neither moves nor waits.
+        m.set_dnd(true);
+        m.refresh(12.0, |_| None);
+        assert!(!m.bar_line().contains("progress"));
+        assert_eq!(m.next_tick(12.0), None);
     }
 
     #[test]

@@ -177,7 +177,10 @@ MPRIS never signals the position. While the drawer reports it is visible
 (`board_visible`), the daemon reads `Position` from the active player about
 once a second; the drawer extrapolates between readings from `position`,
 `position_at` and `rate`. With the drawer closed the position is only what
-the last status change, `Seeked` or command left behind.
+the last status change, `Seeked` or command left behind, and `bar.progress`
+extrapolates from that too. It has one read of its own: when the wall clock
+jumped by more than 2 seconds against the time really waited (the machine
+slept, the player with it), the daemon reads `Position` once.
 
 The parsers in `tannoy_core::mpris` take plain values (`MValue`), not zbus
 types, and are tested against `GetAll` dumps recorded with
@@ -263,6 +266,19 @@ cover. Waybar cannot style a group by what its modules show (a group of
 empty modules keeps its padding and border), so a bar that wants the cover
 and text in one pill draws the pill on the modules and uses `with-art` to
 join them.
+
+With `bar.progress = true` (off by default) a playing or paused track of known
+length also has the classes `progress` and `progress-N`, N the percentage
+played rounded down to a step of 2. They are never there with `hidden`.
+Waybar has no progress bar for a custom module and no way to hand CSS a
+number, so each step is a class and
+`packaging/examples/waybar-progress.css` has a `background-size` rule for each
+(a test holds the two together); a CSS transition covers the jump between
+steps. One daemon thread sleeps until the next step is due, from the
+position, the length and the rate (at least 1 second, so a short clip skips
+steps), and sends only the bar line: the drawer and the cover are not touched.
+Every refresh wakes it to work that out again. It sleeps until then while
+there is no next step: paused, hidden, no length, at the end, or off.
 
 The text is `artist`, `bar.separator` and `title` (or whichever exists),
 shortened by `tannoy_core::text::ellipsize`: at most `bar.max_chars`

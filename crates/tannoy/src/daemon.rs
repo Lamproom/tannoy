@@ -4,8 +4,9 @@
 //!
 //! Nothing here polls for metadata: the source reports changes as they
 //! happen. The one thing players never announce is the position, so the
-//! daemon reads it about once a second while the drawer is open, and never
-//! otherwise. Every call to a player and every download runs on a helper
+//! daemon reads it about once a second while the drawer is open. The bar's
+//! progress is worked out from what is known, and read again only after the
+//! clock jumped (the machine slept). Every call to a player and every download runs on a helper
 //! thread or a client's connection thread, never under the lock that feeds
 //! the bar.
 
@@ -28,6 +29,10 @@ const ART_FETCHES: u32 = 4;
 /// How often the position is read while the drawer is open.
 const POSITION_EVERY: Duration = Duration::from_secs(1);
 
+/// Seconds the wall clock may run ahead of or behind the time really waited
+/// before a position worked out from it counts as wrong.
+const CLOCK_JUMP: f64 = 2.0;
+
 pub(crate) struct State {
     /// Players, pick, do not disturb, config and art: everything that is
     /// not a connection, kept testable in tannoy-core.
@@ -49,6 +54,9 @@ pub(crate) struct State {
 pub struct Daemon {
     state: Mutex<State>,
     cv: Condvar,
+    /// Something changed that may move the bar's next progress step. Not
+    /// `cv`: that one also wakes the reading of positions.
+    progress: Condvar,
     source: Arc<dyn Source>,
     /// The session bus, for do not disturb.
     #[cfg(target_os = "linux")]
@@ -194,6 +202,7 @@ pub(crate) fn refresh(d: &Shared, st: &mut State) {
         snapshot: Box::new(st.m.snap.clone()),
     });
     broadcast(&mut st.boards, &ev);
+    d.progress.notify_all();
 }
 
 /// Copies or downloads the art on a helper thread. A local file may be
@@ -257,23 +266,58 @@ fn ticker(d: Shared) {
             d.cv.wait_timeout(st, POSITION_EVERY)
                 .map(|(g, _)| g)
                 .unwrap_or_else(|e| e.into_inner().0);
-        if st.visible
-            && !st.position_busy
-            && let Some(p) = st.m.snap.active_player().cloned()
+        if st.visible {
+            read_position(&d, &mut st);
+        }
+    }
+}
+
+/// Reads the active player's position on a helper thread, unless a read is
+/// still running.
+fn read_position(d: &Shared, st: &mut State) {
+    if st.position_busy {
+        return;
+    }
+    let Some(p) = st.m.snap.active_player().cloned() else {
+        return;
+    };
+    st.position_busy = true;
+    let d = d.clone();
+    std::thread::spawn(move || {
+        let pos = d.source.position(&p);
+        let mut st = d.lock();
+        st.position_busy = false;
+        let track = (p.track.id.as_str(), p.track.title.as_str());
+        if let Ok(pos) = pos
+            && st.m.position(&p.bus, Some(track), pos, tannoy_core::now())
         {
-            st.position_busy = true;
-            let d = d.clone();
-            std::thread::spawn(move || {
-                let pos = d.source.position(&p);
-                let mut st = d.lock();
-                st.position_busy = false;
-                let track = (p.track.id.as_str(), p.track.title.as_str());
-                if let Ok(pos) = pos
-                    && st.m.position(&p.bus, Some(track), pos, tannoy_core::now())
-                {
-                    refresh(&d, &mut st);
-                }
-            });
+            refresh(&d, &mut st);
+        }
+    });
+}
+
+/// Sends the bar each step of `bar.progress` as it is reached, and sleeps
+/// while there is none to come (paused, hidden, no length, or off).
+fn progress(d: Shared) {
+    let mut st = d.lock();
+    loop {
+        let (wall, start) = (tannoy_core::now(), Instant::now());
+        let Some(wait) = st.m.next_tick(wall) else {
+            st = d.progress.wait(st).unwrap_or_else(|e| e.into_inner());
+            continue;
+        };
+        st = d
+            .progress
+            .wait_timeout(st, Duration::from_secs_f64(wait))
+            .map(|(g, _)| g)
+            .unwrap_or_else(|e| e.into_inner().0);
+        let now = tannoy_core::now();
+        if (now - wall - start.elapsed().as_secs_f64()).abs() > CLOCK_JUMP {
+            // The wall clock went on while the machine slept and the player
+            // did not: ask it where it is instead of working that out.
+            read_position(&d, &mut st);
+        } else if let Some(line) = st.m.tick(now) {
+            broadcast(&mut st.bars, &line);
         }
     }
 }
@@ -645,6 +689,7 @@ pub fn run() -> Result<i32> {
             next_sub: 0,
         }),
         cv: Condvar::new(),
+        progress: Condvar::new(),
         source,
         #[cfg(target_os = "linux")]
         bus,
@@ -668,6 +713,10 @@ pub fn run() -> Result<i32> {
     {
         let d = d.clone();
         std::thread::spawn(move || ticker(d));
+    }
+    {
+        let d = d.clone();
+        std::thread::spawn(move || progress(d));
     }
     #[cfg(target_os = "linux")]
     {

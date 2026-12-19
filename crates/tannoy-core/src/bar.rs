@@ -5,11 +5,55 @@
 //! `offline`) and `with-art` while the image module beside it shows a cover:
 //! waybar cannot style a group by what its modules show, so the text module
 //! is a whole pill on its own and gives up its left end to the cover.
+//!
+//! With `bar.progress` a track of known length also has `progress` and
+//! `progress-N`, N the percentage played in steps of [`PROGRESS_STEP`]:
+//! waybar has no progress bar for a custom module, so its CSS draws one
+//! (`packaging/examples/waybar-progress.css`).
 
 use crate::config::Config;
-use crate::model::{Snapshot, Status};
+use crate::model::{Player, Snapshot, Status};
 use crate::protocol::BarLine;
 use crate::text::{ellipsize, escape};
+
+/// Percent between two `progress-N` classes. The bar redraws at each.
+pub const PROGRESS_STEP: u64 = 2;
+
+/// Seconds between two progress redraws at least, however short the track.
+const PROGRESS_MIN_WAIT: f64 = 1.0;
+
+/// The active player, its position now and its length, while the bar draws
+/// the progress.
+fn progressing<'a>(snap: &'a Snapshot, cfg: &Config, now: f64) -> Option<(&'a Player, u64, u64)> {
+    if !cfg.bar.progress || snap.hidden {
+        return None;
+    }
+    let p = snap.active_player()?;
+    if p.status == Status::Stopped || p.track.is_empty() {
+        return None;
+    }
+    let length = p.track.length.filter(|l| *l > 0)?;
+    Some((p, p.position_now(now), length))
+}
+
+/// The step a position is in: 0, 2, ... 100.
+fn progress_step(position: u64, length: u64) -> u64 {
+    position.saturating_mul(100) / length / PROGRESS_STEP * PROGRESS_STEP
+}
+
+/// Seconds until the bar line changes by playing on alone, or `None` while
+/// it does not: paused, hidden, at the end, no length, or `bar.progress` off.
+pub fn next_progress(snap: &Snapshot, cfg: &Config, now: f64) -> Option<f64> {
+    let (p, position, length) = progressing(snap, cfg, now)?;
+    let next = progress_step(position, length) + PROGRESS_STEP;
+    if p.status != Status::Playing || next > 100 {
+        return None;
+    }
+    let rate = if p.rate > 0.0 { p.rate } else { 1.0 };
+    let left = (length as f64 * next as f64 / 100.0 - position as f64) / 1e6 / rate;
+    // A little late, so the step has been reached when it is worked out.
+    Some((left + 0.02).clamp(PROGRESS_MIN_WAIT, 3600.0))
+}
 
 /// `artist · title`, or whichever of the two exists.
 pub fn label(artist: &str, title: &str, sep: &str) -> String {
@@ -30,12 +74,12 @@ fn empty(class: &str, tooltip: &str) -> BarLine {
 }
 
 pub fn line(snap: &Snapshot, cfg: &Config) -> BarLine {
-    line_with(snap, cfg, art_path(snap, cfg).is_some())
+    line_with(snap, cfg, art_path(snap, cfg).is_some(), snap.now)
 }
 
 /// The bar line, given whether the image module shows a cover (the daemon
-/// works that out once per refresh, with its icon cache).
-pub fn line_with(snap: &Snapshot, cfg: &Config, with_art: bool) -> BarLine {
+/// works that out once per refresh, with its icon cache), at `now`.
+pub fn line_with(snap: &Snapshot, cfg: &Config, with_art: bool, now: f64) -> BarLine {
     let Some(p) = snap.active_player() else {
         return empty("stopped", "Nothing is playing");
     };
@@ -100,6 +144,10 @@ pub fn line_with(snap: &Snapshot, cfg: &Config, with_art: bool) -> BarLine {
     if with_art {
         classes.push("with-art".into());
     }
+    if let Some((_, position, length)) = progressing(snap, cfg, now) {
+        classes.push("progress".into());
+        classes.push(format!("progress-{}", progress_step(position, length)));
+    }
     BarLine {
         text,
         class: classes,
@@ -157,7 +205,6 @@ pub fn art_path_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Player;
     use crate::mpris::{apply_player, apply_root, props_from_busctl};
 
     fn chrome() -> Snapshot {
@@ -256,6 +303,73 @@ mod tests {
         cfg.art.enabled = false;
         s.art = Some("/c/art/abc.png".into());
         assert_eq!(art_path(&s, &cfg), None);
+    }
+
+    /// Chrome playing a 200 second track, 50 seconds in at second 10.
+    fn playing_with_progress() -> (Snapshot, Config) {
+        let mut s = chrome();
+        let p = &mut s.players[0];
+        p.status = Status::Playing;
+        p.track.length = Some(200_000_000);
+        p.position = 50_000_000;
+        p.position_at = 10.0;
+        let mut cfg = Config::default();
+        cfg.bar.progress = true;
+        (s, cfg)
+    }
+
+    #[test]
+    fn progress_is_a_class_per_step() {
+        let (mut s, mut cfg) = playing_with_progress();
+        let at = |s: &Snapshot, cfg: &Config, now| line_with(s, cfg, false, now).class;
+        assert_eq!(at(&s, &cfg, 10.0), ["playing", "progress", "progress-24"]);
+        assert_eq!(at(&s, &cfg, 12.1), ["playing", "progress", "progress-26"]);
+        assert_eq!(at(&s, &cfg, 999.0), ["playing", "progress", "progress-100"]);
+        s.players[0].status = Status::Paused;
+        assert_eq!(at(&s, &cfg, 999.0), ["paused", "progress", "progress-24"]);
+        cfg.bar.progress = false;
+        assert_eq!(at(&s, &cfg, 10.0), ["paused"]);
+    }
+
+    #[test]
+    fn no_progress_without_a_length_or_while_hidden() {
+        let (mut s, cfg) = playing_with_progress();
+        s.hidden = true;
+        assert_eq!(line(&s, &cfg).class, ["hidden"]);
+        assert_eq!(next_progress(&s, &cfg, 10.0), None);
+        s.hidden = false;
+        s.players[0].track.length = None;
+        assert_eq!(line(&s, &cfg).class, ["playing", "with-art"]);
+        assert_eq!(next_progress(&s, &cfg, 10.0), None);
+    }
+
+    #[test]
+    fn the_next_step_is_waited_for_only_while_playing() {
+        let (mut s, cfg) = playing_with_progress();
+        // 25% at second 10; 26% is 2 seconds on, at any rate it plays.
+        let wait = next_progress(&s, &cfg, 10.0).unwrap();
+        assert!((wait - 2.02).abs() < 1e-6, "{wait}");
+        let class = |now| line_with(&s, &cfg, false, now).class.pop().unwrap();
+        assert_eq!(class(10.0 + wait), "progress-26");
+        assert_eq!(next_progress(&s, &cfg, 999.0), None);
+        assert_eq!(next_progress(&s, &Config::default(), 10.0), None);
+        s.players[0].rate = 1e-300;
+        assert_eq!(next_progress(&s, &cfg, 10.0), Some(3600.0));
+        s.players[0].rate = 100.0;
+        assert_eq!(next_progress(&s, &cfg, 10.0), Some(1.0));
+        s.players[0].status = Status::Paused;
+        assert_eq!(next_progress(&s, &cfg, 10.0), None);
+    }
+
+    #[test]
+    fn the_sample_css_draws_every_step() {
+        let css = include_str!("../../../packaging/examples/waybar-progress.css");
+        for n in (0..=100).step_by(PROGRESS_STEP as usize) {
+            let rule = format!(
+                "#custom-tannoy.progress.progress-{n} {{ background-size: {n}% 2px, 100% 2px; }}"
+            );
+            assert!(css.contains(&rule), "no rule for {n}%");
+        }
     }
 
     #[test]

@@ -137,6 +137,25 @@ printf '[art]\nsignal = 0\n[bar]\nmax_char = 12\n' > "$TANNOY_CONFIG_DIR/config.
 expect "a broken config reports its error" 'status | jq -e ".config_error != null"'
 printf '[art]\nsignal = 0\n' > "$TANNOY_CONFIG_DIR/config.toml"
 
+printf '[art]\nsignal = 0\n[bar]\nprogress = true\n' > "$TANNOY_CONFIG_DIR/config.toml"
+fake --name short --identity Short --title "Short" --artist "Song" --length 50 --log-reads
+short_pid=$!
+expect "a short track can be picked" '"$tannoy" pick short'
+step='bar | jq -r ".class | map(select(startswith(\"progress-\")))[0] | ltrimstr(\"progress-\")"'
+expect "the bar shows the progress" '[[ $(eval "$step") == [0-9]* ]]'
+first=$(eval "$step")
+before=$(grep -c "read Position" "$root/fake-short.out" || true)
+expect "and it moves while the track plays" '(( $(eval "$step") > first ))'
+run play-pause
+expect "it stays while paused" 'bar | jq -e ".class[0] == \"paused\" and (.class | index(\"progress\"))"'
+paused=$(bar)
+always "and stands still" '[[ $(bar) == "$paused" ]]' 15
+expect "without reading a position" '(( $(grep -c "read Position" "$root/fake-short.out") == before ))'
+kill "$short_pid"
+run pick daft
+printf '[art]\nsignal = 0\n' > "$TANNOY_CONFIG_DIR/config.toml"
+expect "and goes when it is turned off" '! bar | grep -q progress'
+
 old=$(pgrep -f "^$tannoy daemon")
 run restart
 expect "restart replaces the daemon" \
