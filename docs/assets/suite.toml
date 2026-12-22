@@ -5,12 +5,12 @@
 name = "Tannoy"
 repo = "https://github.com/Lamproom/tannoy"
 language = "Rust"
-# Its module in packages/waybar/.config/waybar/config.jsonc.
+# Its lamp in Gantry's suite layout.
 module = "custom/tannoy"
 # "Tannoy for <purpose>" in the README's list of the suite.
 purpose = "what's playing"
 # The "In the bar" cell of the suite table.
-lamp = "The cover and song from any MPRIS player"
+lamp = "3-bar equalizer, rounded cover, song title and progress underline from any MPRIS player"
 # Scripts and programs it replaced. dot-files' build fails if a doc still
 # mentions one outside a sentence that says it was replaced.
 retired = [

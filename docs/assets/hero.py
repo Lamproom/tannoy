@@ -313,8 +313,7 @@ STILL = 2.0  # reduced motion: the drawer open on the podcast
 
 # The README's alt text says the same.
 ALT = (
-    "A dark desktop with Neovide open on ~/ledger, under a floating waybar of frosted pills: Tannoy's media "
-    "pill with a small podcast cover and Slow Signals \u00b7 Where the Night Trains\u2026, cut at a word with a real "
+    "A dark desktop with Neovide open on ~/ledger, under a floating Gantry bar of frosted pills: Tannoy's media pill with a 3-bar equalizer, rounded podcast cover, progress underline and Slow Signals \u00b7 Where the Night Trains\u2026, cut at a word with a real "
     "ellipsis, then the lamps, the volume and the desk pill. A click on the cover opens the Tannoy drawer out of "
     "it: the podcast playing in Chrome with its cover, title and show, a scrub bar and its clock, 15 second skips "
     "around previous, pause and next (Chrome's tab has no next track, so those two are dim), the players Chrome "
@@ -333,10 +332,10 @@ hero = kit.Hero(T, STILL, ALT, changes={
                       (CLICK_PLAY + LAG, "playing"), (DND_ON, "hidden"), (DND_OFF, "playing"), (RESET, "podcast")],
     "custom/telegraph": [(DND_ON, "quiet-dnd"), (DND_OFF, "quiet")],
 })
-# The camera: the media pill, the drawer above it, the lamps and the bell
-# that do not disturb crosses out; its edges fall between the window title
-# and the media pill, and between the desk pill and Timetable's clock.
-VIEW_X, VIEW_R = 426.0, 1462.0
+# The camera: the window title, the media pill, the drawer above it, the lamps
+# and the bell that do not disturb crosses out; its edges fall between the
+# workspaces and the window title, and between the desk pill and Timetable's clock.
+VIEW_X, VIEW_R = 309.0, 1447.7
 hero.view(kit.View(VIEW_X, 1080 - (VIEW_R - VIEW_X) * kit.CANVAS_H / kit.CANVAS_W, VIEW_R - VIEW_X))
 
 # Neovide, which has the focus (the bar's title, ~/ledger): the
