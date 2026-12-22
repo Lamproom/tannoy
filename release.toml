@@ -1,0 +1,5 @@
+name = "tannoy"
+bins = ["tannoy", "tannoy-board"]
+build_args = ["-p", "tannoy", "-p", "tannoy-board"]
+include = ["packaging/completions", "packaging/man", "packaging/systemd", "packaging/examples"]
+notes_file = "docs/releases/{version}.md"
