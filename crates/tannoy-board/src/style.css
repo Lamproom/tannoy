@@ -103,3 +103,22 @@ scale.scrub:disabled highlight { background: @ba_idle; }
 
 /* ---- output ---- */
 .output-icon { color: @ba_accent; font-size: 15px; }
+
+/* ---- bar-anchor v0.7.0 scale presets ---- */
+window.drawer.scale-comfort .kind { font-size: 11.5px; }
+window.drawer.scale-comfort .track .title { font-size: 17px; }
+window.drawer.scale-comfort .album,
+window.drawer.scale-comfort .players button { font-size: 13px; }
+window.drawer.scale-comfort .time { font-size: 12.5px; }
+window.drawer.scale-comfort .controls button { font-size: 18.5px; }
+window.drawer.scale-comfort .controls button.skip,
+window.drawer.scale-comfort .controls button.mode { font-size: 17px; }
+
+window.drawer.scale-large .kind { font-size: 12.5px; }
+window.drawer.scale-large .track .title { font-size: 19px; }
+window.drawer.scale-large .album,
+window.drawer.scale-large .players button { font-size: 14.5px; }
+window.drawer.scale-large .time { font-size: 13.5px; }
+window.drawer.scale-large .controls button { font-size: 20px; }
+window.drawer.scale-large .controls button.skip,
+window.drawer.scale-large .controls button.mode { font-size: 19px; }
