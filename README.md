@@ -10,6 +10,10 @@
   <img src="docs/assets/hero.svg" width="100%" alt="A dark desktop with Neovide open on ~/ledger, under a floating Gantry bar of frosted pills: Tannoy's media pill with a 3-bar equalizer, rounded podcast cover, progress underline and Slow Signals · Where the Night Trains…, cut at a word with a real ellipsis, then the lamps, the volume and the desk pill. A click on the cover opens the Tannoy drawer out of it: the podcast playing in Chrome with its cover, title and show, a scrub bar and its clock, 15 second skips around previous, pause and next (Chrome's tab has no next track, so those two are dim), the players Chrome and Spotify with the media keys following the latest, the output on the desk speakers at 42% and the keys. A click on the forward skip jumps 15 seconds ahead and a click on pause stops it, dimming the bar's pill. A click on the Spotify chip picks Spotify: the cover, the title and the bar's pill swap to Marlow Fen's Paper Lanterns, shuffle and repeat take the skips' places, an Auto chip appears, and a click on play starts it. Do not disturb comes on: Telegraph's bell in the desk pill crosses out, the media pill keeps only a music glyph, and the drawer shrinks to say the title is hidden while its controls stay. Do not disturb goes off again, and a click on the editor closes the drawer.">
 </p>
 
+<!-- docs -->
+<p align="center"><a href="https://lamproom.github.io/tannoy/"><b>Docs</b></a>: setup, every command and every config key, on one page.</p>
+<!-- /docs -->
+
 <p align="center">
   <b>Now playing in your bar, with the cover beside it. Click it and the player slides out of that icon.</b><br>
   Every MPRIS player at once, the one you picked answering the media keys,<br>
