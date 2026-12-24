@@ -43,3 +43,4 @@ command = "~/.config/waybar/scripts/audio-switch.sh output"  # run by the Change
 
 [theme]
 # font = "JetBrains Mono"     # the drawer's font; colors are in style.css
+# from and accent are still read but ignored, for the same reason.
