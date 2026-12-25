@@ -68,6 +68,8 @@ pub struct Model {
     pub picked: Option<String>,
     pub dnd: bool,
     pub sharing: bool,
+    /// A screenshot is being taken: titles and cover hide, whatever the config.
+    pub capturing: bool,
     /// Hyprland's event socket is being read.
     pub share_watch: bool,
     /// The bar should redraw with nothing new to see (see
@@ -335,6 +337,12 @@ impl Model {
         before != (on, nudge)
     }
 
+    /// Whether a screenshot is being taken (Lineside's `hide_for_capture`).
+    /// True when it changed.
+    pub fn set_capturing(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.capturing, on) != on
+    }
+
     /// Whether Hyprland's event socket is being read. True when it changed.
     pub fn set_share_watch(&mut self, on: bool) -> bool {
         std::mem::replace(&mut self.share_watch, on) != on
@@ -442,8 +450,11 @@ impl Model {
             active,
             picked: self.picked.clone(),
             dnd: self.dnd,
-            hidden: (self.dnd && cfg.dnd.hide) || (self.sharing && cfg.dnd.screen_share),
+            hidden: (self.dnd && cfg.dnd.hide)
+                || (self.sharing && cfg.dnd.screen_share)
+                || self.capturing,
             sharing: self.sharing,
+            capturing: self.capturing,
             share_watch: self.share_watch,
             art: self.art_path.clone(),
             config_error: self.cfg_error.clone(),
@@ -681,6 +692,32 @@ mod tests {
             !m.snap.hidden,
             "dnd.screen_share = false lets a share show titles"
         );
+        assert_eq!(m.art_line(), Some("/c/art/a.png"));
+    }
+
+    #[test]
+    fn a_capture_hides_titles_and_art_whatever_the_config() {
+        let (mut m, fx) = with_chrome();
+        m.art_fetched(fetches(&fx)[0].1, Some("/c/art/a.png".into()));
+        m.refresh(11.0, |_| None);
+        let mut cfg = Config::default();
+        cfg.dnd.hide = false;
+        cfg.dnd.screen_share = false;
+        m.reload(cfg, None);
+        m.refresh(12.0, |_| None);
+        assert!(!m.snap.hidden);
+
+        assert!(m.set_capturing(true));
+        assert!(!m.set_capturing(true));
+        let fx = m.refresh(13.0, |_| None);
+        assert!(m.snap.hidden && m.snap.capturing);
+        assert!(fx.contains(&Effect::SignalWaybar), "the cover goes away");
+        assert!(m.bar_line().contains("\"hidden\""));
+        assert!(m.bar_line().contains("a screenshot is taken"));
+
+        assert!(m.set_capturing(false));
+        m.refresh(14.0, |_| None);
+        assert!(!m.snap.hidden);
         assert_eq!(m.art_line(), Some("/c/art/a.png"));
     }
 

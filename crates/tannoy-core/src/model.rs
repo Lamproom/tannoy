@@ -206,11 +206,14 @@ pub struct Snapshot {
     pub picked: Option<String>,
     /// The notification daemon's do not disturb.
     pub dnd: bool,
-    /// Titles are hidden: do not disturb with `dnd.hide`, or a screen share
-    /// with `dnd.screen_share`.
+    /// Titles are hidden: do not disturb with `dnd.hide`, a screen share
+    /// with `dnd.screen_share`, or a screenshot being taken.
     pub hidden: bool,
     /// A screen share is running (seen through Hyprland).
     pub sharing: bool,
+    /// A screenshot is being taken (Lineside's `hide_for_capture`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub capturing: bool,
     /// Screen shares are being watched for: Hyprland's event socket is open.
     pub share_watch: bool,
     /// The active track's cover, cached on disk.
@@ -241,6 +244,8 @@ impl Snapshot {
     pub fn hidden_reason(&self, cfg: &crate::config::Config) -> &'static str {
         if self.sharing && cfg.dnd.screen_share {
             "the screen is shared"
+        } else if self.capturing && !(self.dnd && cfg.dnd.hide) {
+            "a screenshot is taken"
         } else {
             "do not disturb is on"
         }

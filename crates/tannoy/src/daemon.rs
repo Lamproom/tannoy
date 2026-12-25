@@ -49,6 +49,8 @@ pub(crate) struct State {
     fetching: u32,
     /// Names the next subscriber.
     next_sub: u64,
+    /// Bumped by each `hide_for_capture`, so only the latest one ends it.
+    captures: u64,
 }
 
 pub struct Daemon {
@@ -505,6 +507,27 @@ fn control(d: &Shared, req: Request) -> Result<()> {
     }
 }
 
+/// Hides titles and cover for `ms` milliseconds; a second call while one
+/// runs extends it.
+fn hide_for_capture(d: &Shared, ms: u64) {
+    let n = {
+        let mut st = d.lock();
+        st.captures += 1;
+        if st.m.set_capturing(true) {
+            refresh(d, &mut st);
+        }
+        st.captures
+    };
+    let d = d.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(ms));
+        let mut st = d.lock();
+        if st.captures == n && st.m.set_capturing(false) {
+            refresh(&d, &mut st);
+        }
+    });
+}
+
 /// Adds a subscriber and sends it where things stand. `None` when it is gone
 /// already.
 fn subscribe(d: &Shared, kind: SubKind, version: Option<String>, w: Stream) -> Option<u64> {
@@ -613,6 +636,10 @@ fn handle(d: Shared, auth: &Auth, stream: Stream) {
                 broadcast(&mut st.boards, &event_line(&Event::Hide));
                 Reply::ok()
             }
+            Request::HideForCapture { ms } => {
+                hide_for_capture(&d, ms.min(tannoy_core::protocol::MAX_CAPTURE_MS));
+                Reply::ok()
+            }
             Request::BoardVisible { visible } => {
                 let mut st = d.lock();
                 st.visible = visible;
@@ -687,6 +714,7 @@ pub fn run() -> Result<i32> {
             position_busy: false,
             fetching: 0,
             next_sub: 0,
+            captures: 0,
         }),
         cv: Condvar::new(),
         progress: Condvar::new(),

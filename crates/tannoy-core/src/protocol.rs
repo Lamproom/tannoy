@@ -80,9 +80,24 @@ pub enum Request {
         #[serde(default)]
         status: Option<String>,
     },
+    /// Hides titles and cover (bar, `tannoy art`, drawer) for `ms`
+    /// milliseconds, at most [`MAX_CAPTURE_MS`], so a screenshot leaves them
+    /// out: Lineside's clean capture. The reply comes once the bar has been
+    /// sent the hidden line.
+    HideForCapture {
+        #[serde(default = "capture_ms")]
+        ms: u64,
+    },
     /// Stops the daemon and the drawer, for `tannoy restart` and for
     /// replacing a daemon whose binary was upgraded.
     Quit,
+}
+
+/// The longest a `hide_for_capture` may hide titles.
+pub const MAX_CAPTURE_MS: u64 = 2000;
+
+fn capture_ms() -> u64 {
+    400
 }
 
 /// The desktop session a click came from, for starting the drawer in it: the
