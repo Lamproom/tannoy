@@ -10,13 +10,13 @@
 use crate::daemon::{self, Shared};
 use crate::dbus;
 use crate::source::{Control, Source};
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use std::collections::HashMap;
 use tannoy_core::model::Player;
 use tannoy_core::mpris::{self, PATH, PLAYER_IFACE, ROOT_IFACE};
 use tannoy_core::state::Next;
 use zbus::message::Type as MsgType;
-use zbus::{Connection, MatchRule, OwnedVariant};
+use zbus::{Connection, MatchRule, Message, OwnedVariant};
 
 pub struct Mpris {
     conn: Connection,
@@ -40,10 +40,9 @@ impl Source for Mpris {
         "MPRIS on the session bus"
     }
 
-    fn watch(&self, d: &Shared) {
-        crate::desktop::keep(d, &self.conn, "player", watch_names);
-        crate::desktop::keep(d, &self.conn, "properties", watch_properties);
-        crate::desktop::keep(d, &self.conn, "seek", watch_seeked);
+    fn watch(&self, _d: &Shared) {
+        // MPRIS and desktop signals share one watcher thread started by
+        // `desktop::watch`.
     }
 
     fn scan(&self, d: &Shared) -> Vec<std::thread::JoinHandle<()>> {
@@ -168,7 +167,7 @@ fn read_once(d: &Shared, conn: &Connection, bus: &str, force: bool) -> Next {
     next
 }
 
-fn rule(iface: &str, member: &str, path: &str) -> Result<MatchRule<'static>> {
+pub(crate) fn rule(iface: &str, member: &str, path: &str) -> Result<MatchRule<'static>> {
     Ok(MatchRule::builder()
         .msg_type(MsgType::Signal)
         .interface(iface.to_string())
@@ -177,87 +176,83 @@ fn rule(iface: &str, member: &str, path: &str) -> Result<MatchRule<'static>> {
         .build()?)
 }
 
-/// Players appearing and leaving, and notification daemons starting or
-/// stopping.
-fn watch_names(d: Shared, conn: Connection) -> Result<()> {
-    let r = rule(
-        "org.freedesktop.DBus",
-        "NameOwnerChanged",
-        "/org/freedesktop/DBus",
-    )?;
-    for msg in dbus::signals(&conn, r, 256)? {
-        let Ok(msg) = msg else { continue };
-        let Ok((name, old, new)) = msg.body().deserialize::<(String, String, String)>() else {
-            continue;
-        };
-        if mpris::is_player_bus(&name) {
-            if !old.is_empty() {
-                daemon::forget(&d, &name);
-            }
-            if !new.is_empty() {
-                load(d.clone(), conn.clone(), name);
-            }
-        } else {
-            crate::desktop::name_changed(&d, &conn, &name, !new.is_empty());
-        }
-    }
-    Err(anyhow!("the session bus closed"))
+/// Match rules for MPRIS player arrival/departure, property changes and seeks.
+pub(crate) fn signal_rules() -> Result<(MatchRule<'static>, MatchRule<'static>, MatchRule<'static>)>
+{
+    let names = MatchRule::builder()
+        .msg_type(MsgType::Signal)
+        .interface("org.freedesktop.DBus")
+        .member("NameOwnerChanged")
+        .path("/org/freedesktop/DBus")
+        .arg0ns("org.mpris.MediaPlayer2")
+        .build()?;
+    let props = rule("org.freedesktop.DBus.Properties", "PropertiesChanged", PATH)?;
+    let seeked = rule(PLAYER_IFACE, "Seeked", PATH)?;
+    Ok((names, props, seeked))
 }
 
-/// Metadata, status and capability changes.
-fn watch_properties(d: Shared, conn: Connection) -> Result<()> {
-    let r = rule("org.freedesktop.DBus.Properties", "PropertiesChanged", PATH)?;
-    for msg in dbus::signals(&conn, r, 256)? {
-        let Ok(msg) = msg else { continue };
-        let header = msg.header();
-        let Some(sender) = header.sender().map(|s| s.to_string()) else {
-            continue;
-        };
-        let Ok((iface, changed, invalidated)) =
-            msg.body()
-                .deserialize::<(String, HashMap<String, OwnedVariant>, Vec<String>)>()
-        else {
-            continue;
-        };
-        let props = dbus::props(&changed);
-        let mut st = d.lock();
-        let buses = st.m.properties(&sender, &iface, &props, tannoy_core::now());
-        if buses.is_empty() {
-            continue;
+/// Handles a filtered `NameOwnerChanged` signal (players or notification
+/// daemons).
+pub(crate) fn handle_name(d: &Shared, conn: &Connection, msg: &Message) {
+    let Ok((name, old, new)) = msg.body().deserialize::<(String, String, String)>() else {
+        return;
+    };
+    if mpris::is_player_bus(&name) {
+        if !old.is_empty() {
+            daemon::forget(d, &name);
         }
-        daemon::refresh(&d, &mut st);
-        // A player may announce a change without the new value, or be one
-        // that did not answer before; read it.
-        let reread: Vec<String> = buses
-            .into_iter()
-            .filter(|b| (iface == PLAYER_IFACE && !invalidated.is_empty()) || !st.m.is_loaded(b))
-            .collect();
-        drop(st);
-        for bus in reread {
-            load(d.clone(), conn.clone(), bus);
+        if !new.is_empty() {
+            load(d.clone(), conn.clone(), name);
         }
+    } else {
+        crate::desktop::name_changed(d, conn, &name, !new.is_empty());
     }
-    Err(anyhow!("the session bus closed"))
 }
 
-/// Jumps in position (the player's own scrub bar, or ours).
-fn watch_seeked(d: Shared, conn: Connection) -> Result<()> {
-    let r = rule(PLAYER_IFACE, "Seeked", PATH)?;
-    for msg in dbus::signals(&conn, r, 64)? {
-        let Ok(msg) = msg else { continue };
-        let header = msg.header();
-        let Some(sender) = header.sender().map(|s| s.to_string()) else {
-            continue;
-        };
-        let Ok((pos,)) = msg.body().deserialize::<(i64,)>() else {
-            continue;
-        };
-        let mut st = d.lock();
-        if st.m.seeked(&sender, pos, tannoy_core::now()) {
-            daemon::refresh(&d, &mut st);
-        }
+/// Handles metadata, status and capability changes.
+pub(crate) fn handle_properties(d: &Shared, conn: &Connection, msg: &Message) {
+    let header = msg.header();
+    let Some(sender) = header.sender().map(|s| s.to_string()) else {
+        return;
+    };
+    let Ok((iface, changed, invalidated)) =
+        msg.body()
+            .deserialize::<(String, HashMap<String, OwnedVariant>, Vec<String>)>()
+    else {
+        return;
+    };
+    let props = dbus::props(&changed);
+    let mut st = d.lock();
+    let buses = st.m.properties(&sender, &iface, &props, tannoy_core::now());
+    if buses.is_empty() {
+        return;
     }
-    Err(anyhow!("the session bus closed"))
+    daemon::refresh(d, &mut st);
+    // A player may announce a change without the new value, or be one
+    // that did not answer before; read it.
+    let reread: Vec<String> = buses
+        .into_iter()
+        .filter(|b| (iface == PLAYER_IFACE && !invalidated.is_empty()) || !st.m.is_loaded(b))
+        .collect();
+    drop(st);
+    for bus in reread {
+        load(d.clone(), conn.clone(), bus);
+    }
+}
+
+/// Handles jumps in position (the player's own scrub bar, or ours).
+pub(crate) fn handle_seeked(d: &Shared, msg: &Message) {
+    let header = msg.header();
+    let Some(sender) = header.sender().map(|s| s.to_string()) else {
+        return;
+    };
+    let Ok((pos,)) = msg.body().deserialize::<(i64,)>() else {
+        return;
+    };
+    let mut st = d.lock();
+    if st.m.seeked(&sender, pos, tannoy_core::now()) {
+        daemon::refresh(d, &mut st);
+    }
 }
 
 #[cfg(test)]

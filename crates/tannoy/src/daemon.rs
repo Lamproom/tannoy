@@ -16,7 +16,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tannoy_core::config::Config;
-use tannoy_core::model::Player;
+use tannoy_core::model::{Player, Status};
 use tannoy_core::protocol::{Event, Reply, Request, Session, SubKind};
 use tannoy_core::state::{Effect, Model};
 use tannoy_core::transport::{Auth, Listener, Stream};
@@ -51,6 +51,16 @@ pub(crate) struct State {
     next_sub: u64,
     /// Bumped by each `hide_for_capture`, so only the latest one ends it.
     captures: u64,
+}
+
+fn should_poll_position(visible: bool, status: Option<Status>) -> bool {
+    visible && status == Some(Status::Playing)
+}
+
+impl State {
+    fn polling_position(&self) -> bool {
+        should_poll_position(self.visible, self.m.snap.active_player().map(|p| p.status))
+    }
 }
 
 pub struct Daemon {
@@ -174,6 +184,7 @@ pub(crate) fn refresh(d: &Shared, st: &mut State) {
     if paths::exe_replaced() {
         retire(st);
     }
+    let prev_polling = st.polling_position();
     let dir = paths::art_dir();
     let effects = st.m.refresh(tannoy_core::now(), |url| {
         art::cached(&dir, url).map(|p| p.display().to_string())
@@ -205,6 +216,9 @@ pub(crate) fn refresh(d: &Shared, st: &mut State) {
     });
     broadcast(&mut st.boards, &ev);
     d.progress.notify_all();
+    if !prev_polling && st.polling_position() {
+        d.cv.notify_all();
+    }
 }
 
 /// Copies or downloads the art on a helper thread. A local file may be
@@ -256,19 +270,19 @@ pub(crate) fn put(d: &Shared, p: tannoy_core::model::Player) {
     }
 }
 
-/// Reads the position about once a second while the drawer is open, and
-/// sleeps until it opens otherwise.
+/// Reads the position about once a second while the drawer is open and the
+/// active player is playing; sleeps otherwise.
 fn ticker(d: Shared) {
+    let mut st = d.lock();
     loop {
-        let mut st = d.lock();
-        while !st.visible {
+        while !st.polling_position() {
             st = d.cv.wait(st).unwrap_or_else(|e| e.into_inner());
         }
-        st =
+        let (guard, timeout) =
             d.cv.wait_timeout(st, POSITION_EVERY)
-                .map(|(g, _)| g)
-                .unwrap_or_else(|e| e.into_inner().0);
-        if st.visible {
+                .unwrap_or_else(|e| e.into_inner());
+        st = guard;
+        if timeout.timed_out() && st.polling_position() {
             read_position(&d, &mut st);
         }
     }
@@ -642,7 +656,10 @@ fn handle(d: Shared, auth: &Auth, stream: Stream) {
             }
             Request::BoardVisible { visible } => {
                 let mut st = d.lock();
-                st.visible = visible;
+                let was_visible = std::mem::replace(&mut st.visible, visible);
+                if visible && !was_visible {
+                    read_position(&d, &mut st);
+                }
                 d.cv.notify_all();
                 Reply::ok()
             }
@@ -834,5 +851,16 @@ mod tests {
         );
         assert!(subs.is_empty(), "the stuck subscriber was kept");
         drop(unread);
+    }
+
+    #[test]
+    fn position_poll_only_runs_while_visible_and_playing() {
+        assert!(should_poll_position(true, Some(Status::Playing)));
+        assert!(!should_poll_position(true, Some(Status::Paused)));
+        assert!(!should_poll_position(true, Some(Status::Stopped)));
+        assert!(!should_poll_position(true, None));
+        assert!(!should_poll_position(false, Some(Status::Playing)));
+        assert!(!should_poll_position(false, Some(Status::Paused)));
+        assert!(!should_poll_position(false, None));
     }
 }

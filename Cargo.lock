@@ -39,8 +39,8 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "bar-anchor"
-version = "0.7.0"
-source = "git+https://github.com/Lamproom/bar-anchor?tag=v0.7.0#f4dcbc8ac2dc80006021b03ac6bf21bf4552cc73"
+version = "0.8.0"
+source = "git+https://github.com/Lamproom/bar-anchor?tag=v0.8.0#506e7e287c14120a561c941ae66a3c97b90834cf"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -214,7 +214,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -443,7 +443,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps 9.0.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1022,7 +1022,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1251,7 +1251,7 @@ dependencies = [
 
 [[package]]
 name = "tannoy"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -1272,7 +1272,7 @@ dependencies = [
 
 [[package]]
 name = "tannoy-board"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "async-channel",
  "bar-anchor",
@@ -1284,7 +1284,7 @@ dependencies = [
 
 [[package]]
 name = "tannoy-core"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -1311,7 +1311,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

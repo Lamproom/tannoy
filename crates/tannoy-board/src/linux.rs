@@ -6,7 +6,11 @@ use crate::drawer::{Board, Msg};
 use bar_anchor::{boot, link};
 use gtk::glib;
 use gtk::prelude::*;
+use std::rc::Rc;
+use std::time::Duration;
 use tannoy_core::protocol::{Event, SubKind};
+
+const IDLE_EXIT: Duration = Duration::from_secs(600);
 
 pub fn main() -> glib::ExitCode {
     if boot::version_flag("tannoy-board", &tannoy_core::version()) {
@@ -18,10 +22,17 @@ pub fn main() -> glib::ExitCode {
             eprintln!("tannoy-board: this compositor does not support wlr-layer-shell");
         }
         let (tx, rx) = async_channel::unbounded::<Msg>();
-        // One drawer open at a time across the apps: another app's drawer
-        // opening closes this one.
-        let drawers = boot::join_drawers("tannoy", &tx, || Msg::OtherDrawerOpened);
         let board = Board::new(app, tx.clone());
+        // One drawer open at a time across the apps: another app's drawer
+        // opening closes this one. Closed, the listener drops notifications
+        // without waking the GTK main loop.
+        let drawers = boot::join_drawers_when("tannoy", board.drawer().open_flag(), &tx, || {
+            Msg::OtherDrawerOpened
+        });
+        board.drawer().enable_idle_exit(app, IDLE_EXIT, {
+            let b = Rc::downgrade(&board);
+            move || b.upgrade().is_none_or(|b| b.can_idle_exit())
+        });
         boot::on_terminate({
             let (drawer, app) = (board.drawer().clone(), app.clone());
             move || drawer.quit(&app)

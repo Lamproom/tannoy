@@ -2,8 +2,8 @@
 //! disturb. zbus is async; every function here drives its call to the end on
 //! the calling thread (`zbus::block_on`) with a 3 second method timeout, so a
 //! player that hangs holds up only the helper thread that asked it. Signal
-//! streams are plain iterators ([`Signals`]) for the daemon's watcher
-//! threads.
+//! streams are multiplexed into a single blocking iterator ([`SignalMux`])
+//! for the daemon's watcher thread.
 
 use anyhow::{Result, anyhow};
 use futures_core::Stream;
@@ -43,29 +43,58 @@ where
     zbus::block_on(conn.call_method(Some(bus), path, Some(iface), method, body))
 }
 
-/// The signals a match rule selects, as a blocking iterator: each `next`
-/// waits on this thread for the next one. Ends when the connection does.
-pub struct Signals(MessageStream);
+/// Multiplexes several signal match rules onto one blocking iterator so a
+/// single watcher thread handles all of them in round-robin order.
+pub struct SignalMux<K> {
+    streams: Vec<(K, MessageStream)>,
+    next: usize,
+}
 
-impl Iterator for Signals {
-    type Item = zbus::Result<Message>;
+impl<K: Copy> Iterator for SignalMux<K> {
+    type Item = (K, zbus::Result<Message>);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let stream = &mut self.0;
+        let len = self.streams.len();
+        if len == 0 {
+            return None;
+        }
+        let start = self.next;
+        let streams = &mut self.streams;
+        let next = &mut self.next;
         zbus::block_on(std::future::poll_fn(|cx| {
-            Pin::new(&mut *stream).poll_next(cx)
+            for offset in 0..len {
+                let idx = (start + offset) % len;
+                let (kind, stream) = &mut streams[idx];
+                match Pin::new(stream).poll_next(cx) {
+                    std::task::Poll::Ready(Some(msg)) => {
+                        *next = (idx + 1) % len;
+                        return std::task::Poll::Ready(Some((*kind, msg)));
+                    }
+                    std::task::Poll::Ready(None) => return std::task::Poll::Ready(None),
+                    std::task::Poll::Pending => {}
+                }
+            }
+            std::task::Poll::Pending
         }))
     }
 }
 
-/// Subscribes to the signals `rule` selects, keeping at most `queued` that
-/// have not been read yet.
-pub fn signals(conn: &Connection, rule: MatchRule<'static>, queued: usize) -> Result<Signals> {
-    Ok(Signals(zbus::block_on(MessageStream::for_match_rule(
-        rule,
-        conn,
-        NonZeroUsize::new(queued),
-    ))?))
+/// Subscribes to each `(tag, rule, queued)` stream and yields their signals
+/// on one iterator.
+pub fn signal_mux<K>(
+    conn: &Connection,
+    rules: impl IntoIterator<Item = (K, MatchRule<'static>, usize)>,
+) -> Result<SignalMux<K>> {
+    let mut streams = vec![];
+    for (kind, rule, queued) in rules {
+        let stream = zbus::block_on(MessageStream::for_match_rule(
+            rule,
+            conn,
+            NonZeroUsize::new(queued),
+        ))?;
+        streams.push((kind, stream));
+    }
+    Ok(SignalMux { streams, next: 0 })
 }
 
 /// A D-Bus value as the parsers' [`MValue`].

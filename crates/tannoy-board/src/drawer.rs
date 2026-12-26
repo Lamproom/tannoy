@@ -2,7 +2,7 @@
 //! players to pick from and the output device. While do not disturb or a
 //! screen share hides titles it says which and keeps only the controls.
 
-use crate::cover::Cover;
+use crate::cover::{COVER_CACHE_CAP, COVER_SIZE, Cover, CoverCache, DecodedCover};
 use bar_anchor::Anchor;
 use bar_anchor::drawer::{Close, Drawer, Opening, Options, Presence, ToggleAction};
 use bar_anchor::keys::{self, Nav, NavKeys};
@@ -11,7 +11,9 @@ use bar_anchor::widgets::{self, Footer, Header, Notice, Tone, label, wrapped};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
+use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tannoy_core::audio::Sink;
 use tannoy_core::config::Config;
@@ -29,6 +31,13 @@ pub enum Msg {
     ConfigChanged,
     /// The default output device, read off the main thread.
     Sink(Option<Sink>),
+    /// A cover decoded and downscaled off the main thread.
+    Cover {
+        seq: u64,
+        path: String,
+        target: i32,
+        decoded: Option<DecodedCover>,
+    },
     /// A command the user gave failed ("Chrome has no next track").
     Error(String),
 }
@@ -114,15 +123,85 @@ fn tone(state: &str) -> widgets::Status {
     }
 }
 
+/// Total wall-clock budget for a `read_sink` (`inspect` + `get-volume`) call.
+const WPCTL_TIMEOUT: Duration = Duration::from_secs(2);
+/// Prevents overlapping `wpctl` invocations from piling up if PipeWire hangs.
+static SINK_BUSY: AtomicBool = AtomicBool::new(false);
+
+struct BusyGuard(&'static AtomicBool);
+
+impl BusyGuard {
+    fn try_acquire(flag: &'static AtomicBool) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| BusyGuard(flag))
+    }
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Runs `cmd` with a hard timeout, bounded stdout capture and zombie reaping.
+fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Option<String> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let _ = stdout.take(64 * 1024).read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                let wait = deadline
+                    .saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(50));
+                let bytes = rx.recv_timeout(wait).ok()?;
+                return Some(String::from_utf8_lossy(&bytes).into_owned());
+            }
+            Ok(None) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(left.min(Duration::from_millis(25)));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 /// Reads the default sink with wpctl. Runs on a helper thread.
 fn read_sink() -> Option<Sink> {
+    let deadline = Instant::now() + WPCTL_TIMEOUT;
     let run = |args: &[&str]| {
-        std::process::Command::new("wpctl")
-            .args(args)
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        let mut cmd = Command::new("wpctl");
+        cmd.args(args);
+        run_with_timeout(cmd, left)
     };
     let mut sink = tannoy_core::audio::parse_inspect(&run(&["inspect", "@DEFAULT_AUDIO_SINK@"])?);
     if let Some((v, muted)) = run(&["get-volume", "@DEFAULT_AUDIO_SINK@"])
@@ -133,6 +212,10 @@ fn read_sink() -> Option<Sink> {
         sink.muted = muted;
     }
     (!sink.name.is_empty()).then_some(sink)
+}
+
+fn should_tick(open: bool, hidden: bool, status: Option<Status>) -> bool {
+    open && !hidden && status == Some(Status::Playing)
 }
 
 /// What a button does.
@@ -153,6 +236,11 @@ pub struct Board {
     art_slot: gtk::Stack,
     art: Cover,
     art_path: RefCell<Option<String>>,
+    art_target: Cell<i32>,
+    cover_cache: RefCell<CoverCache<(String, i32), gdk::Texture>>,
+    cover_gen: Cell<u64>,
+    cover_loading: Cell<bool>,
+    cover_pending: RefCell<Option<(u64, String, i32)>>,
     kind: gtk::Label,
     title: gtk::Label,
     artist: gtk::Label,
@@ -165,6 +253,8 @@ pub struct Board {
     /// A seek waiting for the drag to settle.
     seek_to: Cell<Option<f64>>,
     seek_timer: RefCell<Option<glib::SourceId>>,
+    /// 4 Hz position update timer, active only while open, visible and playing.
+    tick_timer: RefCell<Option<glib::SourceId>>,
     /// Set while the scrub bar is updated from the daemon, so that update
     /// is not taken for a drag.
     updating: Cell<bool>,
@@ -201,11 +291,11 @@ impl Board {
         let notice = Notice::new();
 
         // ---- the track
-        let art = Cover::new(112, 8.0);
+        let art = Cover::new(COVER_SIZE, 8.0);
         art.add_css_class("art");
         let none = label(MUSIC, &["art-none"]);
         none.set_xalign(0.5);
-        none.set_size_request(112, 112);
+        none.set_size_request(COVER_SIZE, COVER_SIZE);
         let art_slot = gtk::Stack::new();
         art_slot.add_named(&art, Some("art"));
         art_slot.add_named(&none, Some("none"));
@@ -385,6 +475,11 @@ impl Board {
             art_slot,
             art,
             art_path: RefCell::new(None),
+            art_target: Cell::new(0),
+            cover_cache: RefCell::new(CoverCache::new(COVER_CACHE_CAP)),
+            cover_gen: Cell::new(0),
+            cover_loading: Cell::new(false),
+            cover_pending: RefCell::new(None),
             kind,
             title,
             artist,
@@ -395,6 +490,7 @@ impl Board {
             scrubbed: Cell::new(None),
             seek_to: Cell::new(None),
             seek_timer: RefCell::new(None),
+            tick_timer: RefCell::new(None),
             updating: Cell::new(false),
             controls,
             back,
@@ -440,14 +536,40 @@ impl Board {
         self.drawer.set_presence(Presence::new(|open| {
             let _ = tannoy_core::protocol::request(&Request::BoardVisible { visible: open });
         }));
-        // Moves the position between the daemon's readings. Closed, nothing
-        // wakes up.
-        let w = Rc::downgrade(self);
-        self.drawer.every(Duration::from_millis(250), move || {
-            if let Some(d) = w.upgrade() {
-                d.tick();
-            }
-        });
+        // Stop the 4 Hz tick and drop pending cover decodes on close; release
+        // the displayed texture and cache once the hide animation finishes.
+        {
+            let w = Rc::downgrade(self);
+            self.drawer.on_close(move |_| {
+                if let Some(d) = w.upgrade() {
+                    d.stop_tick();
+                    d.cover_gen.set(d.cover_gen.get().wrapping_add(1));
+                    d.cover_pending.borrow_mut().take();
+                    d.art_path.borrow_mut().take();
+                    d.art_target.set(0);
+                }
+            });
+        }
+        {
+            let w = Rc::downgrade(self);
+            self.drawer.on_hidden(move || {
+                if let Some(d) = w.upgrade()
+                    && !d.drawer.is_open()
+                {
+                    d.clear_cover();
+                }
+            });
+        }
+        {
+            let w = Rc::downgrade(self);
+            self.art.connect_scale_factor_notify(move |_| {
+                if let Some(d) = w.upgrade()
+                    && d.drawer.is_open()
+                {
+                    d.render();
+                }
+            });
+        }
         let skip = |d: &Rc<Board>, sign: f64| {
             let secs = d.cfg.borrow().drawer.skip as f64;
             d.send(Request::Seek {
@@ -504,6 +626,11 @@ impl Board {
         &self.drawer
     }
 
+    /// True when no deferred UI action prevents exiting while idle.
+    pub fn can_idle_exit(&self) -> bool {
+        self.seek_timer.borrow().is_none()
+    }
+
     pub fn handle(self: &Rc<Self>, msg: Msg) {
         match msg {
             Msg::OtherDrawerOpened => {
@@ -537,6 +664,12 @@ impl Board {
                 }
             }
             Msg::Sink(sink) => self.render_sink(sink),
+            Msg::Cover {
+                seq,
+                path,
+                target,
+                decoded,
+            } => self.on_cover_decoded(seq, path, target, decoded),
             Msg::Error(e) => self.flash_error(e),
         }
     }
@@ -618,8 +751,12 @@ impl Board {
         if self.cfg.borrow().runnable_output_command().is_none() && !self.out_card.is_visible() {
             return;
         }
+        let Some(guard) = BusyGuard::try_acquire(&SINK_BUSY) else {
+            return;
+        };
         let tx = self.tx.clone();
         std::thread::spawn(move || {
+            let _guard = guard;
             let _ = tx.send_blocking(Msg::Sink(read_sink()));
         });
     }
@@ -633,12 +770,14 @@ impl Board {
         self.hide();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let _ = std::process::Command::new("sh")
+            let _ = Command::new("sh")
                 .arg("-c")
                 .arg(&cmd)
-                .stdin(std::process::Stdio::null())
+                .stdin(Stdio::null())
                 .status();
-            let _ = tx.send_blocking(Msg::Sink(read_sink()));
+            if let Some(_guard) = BusyGuard::try_acquire(&SINK_BUSY) {
+                let _ = tx.send_blocking(Msg::Sink(read_sink()));
+            }
         });
     }
 
@@ -709,12 +848,52 @@ impl Board {
         }
     }
 
-    fn render(&self) {
+    fn stop_tick(&self) {
+        if let Some(src) = self.tick_timer.borrow_mut().take() {
+            src.remove();
+        }
+    }
+
+    fn sync_tick(self: &Rc<Self>) {
+        let hidden = self.snap.borrow().as_ref().is_some_and(|s| s.hidden);
+        let want = should_tick(
+            self.drawer.is_open(),
+            hidden,
+            self.active().map(|p| p.status),
+        );
+        if want {
+            let mut slot = self.tick_timer.borrow_mut();
+            if slot.is_none() {
+                let w = Rc::downgrade(self);
+                *slot = Some(glib::timeout_add_local(
+                    Duration::from_millis(250),
+                    move || {
+                        let Some(d) = w.upgrade() else {
+                            return glib::ControlFlow::Break;
+                        };
+                        let hidden = d.snap.borrow().as_ref().is_some_and(|s| s.hidden);
+                        if !should_tick(d.drawer.is_open(), hidden, d.active().map(|p| p.status)) {
+                            d.tick_timer.borrow_mut().take();
+                            return glib::ControlFlow::Break;
+                        }
+                        d.tick();
+                        glib::ControlFlow::Continue
+                    },
+                ));
+            }
+        } else {
+            self.stop_tick();
+        }
+    }
+
+    fn render(self: &Rc<Self>) {
         let snap = self.snap.borrow();
         let Some(s) = snap.as_ref() else {
             self.header.set_sub("waiting for the daemon");
             self.show_page("empty");
             self.controls.set_visible(false);
+            drop(snap);
+            self.sync_tick();
             return;
         };
         let cfg = self.cfg.borrow();
@@ -775,6 +954,73 @@ impl Board {
         drop(cfg);
         drop(snap);
         self.tick();
+        self.sync_tick();
+    }
+
+    fn clear_art_display(&self) {
+        self.cover_gen.set(self.cover_gen.get().wrapping_add(1));
+        self.cover_pending.borrow_mut().take();
+        self.art.set_texture(None);
+        self.art_path.borrow_mut().take();
+        self.art_target.set(0);
+        self.art_slot.set_visible_child_name("none");
+    }
+
+    fn clear_cover(&self) {
+        self.clear_art_display();
+        self.cover_cache.borrow_mut().clear();
+    }
+
+    fn request_cover(&self, seq: u64, path: String, target: i32) {
+        if self.cover_loading.get() {
+            *self.cover_pending.borrow_mut() = Some((seq, path, target));
+            return;
+        }
+        self.cover_loading.set(true);
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let decoded = crate::cover::decode_file(std::path::Path::new(&path), target);
+            let _ = tx.send_blocking(Msg::Cover {
+                seq,
+                path,
+                target,
+                decoded,
+            });
+        });
+    }
+
+    fn on_cover_decoded(&self, seq: u64, path: String, target: i32, decoded: Option<DecodedCover>) {
+        self.cover_loading.set(false);
+        if let Some((next_seq, next_path, next_target)) = self.cover_pending.borrow_mut().take() {
+            self.request_cover(next_seq, next_path, next_target);
+        }
+        if seq != self.cover_gen.get() || !self.drawer.is_open() {
+            return;
+        }
+        if self.now.visible_child_name().as_deref() != Some("track") {
+            return;
+        }
+        let matches = self
+            .snap
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| !s.hidden && s.art.as_deref() == Some(path.as_str()));
+        if !matches {
+            return;
+        }
+        match decoded.map(DecodedCover::into_texture) {
+            Some(tex) => {
+                self.cover_cache
+                    .borrow_mut()
+                    .insert((path, target), tex.clone());
+                self.art.set_texture(Some(tex));
+                self.art_slot.set_visible_child_name("art");
+            }
+            None => {
+                self.art.set_texture(None);
+                self.art_slot.set_visible_child_name("none");
+            }
+        }
     }
 
     /// Shows one page of the now stack. Leaving the track for another page is
@@ -784,9 +1030,7 @@ impl Board {
             for l in [&self.kind, &self.title, &self.artist, &self.album] {
                 l.set_label("");
             }
-            self.art.set_path(None);
-            self.art_path.borrow_mut().take();
-            self.art_slot.set_visible_child_name("none");
+            self.clear_cover();
             self.art_slot.set_tooltip_text(None);
         }
         self.now.set_visible_child_full(
@@ -824,11 +1068,36 @@ impl Board {
         self.art_slot
             .set_tooltip_text(p.can_raise.then(|| format!("Show {}", p.name)).as_deref());
 
-        if *self.art_path.borrow() != s.art {
-            let shown = self.art.set_path(s.art.as_deref());
-            self.art_slot
-                .set_visible_child_name(if shown { "art" } else { "none" });
-            *self.art_path.borrow_mut() = s.art.clone();
+        let target = self.art.target_px();
+        match s.art.as_deref() {
+            None => {
+                self.clear_art_display();
+            }
+            Some(path) => {
+                if self.art_path.borrow().as_deref() == Some(path)
+                    && self.art_target.get() == target
+                {
+                    return;
+                }
+                let key = (path.to_string(), target);
+                let cached = self.cover_cache.borrow_mut().get(&key);
+                if let Some(tex) = cached {
+                    self.cover_gen.set(self.cover_gen.get().wrapping_add(1));
+                    self.cover_pending.borrow_mut().take();
+                    *self.art_path.borrow_mut() = Some(key.0);
+                    self.art_target.set(target);
+                    self.art.set_texture(Some(tex));
+                    self.art_slot.set_visible_child_name("art");
+                } else {
+                    let seq = self.cover_gen.get().wrapping_add(1);
+                    self.cover_gen.set(seq);
+                    *self.art_path.borrow_mut() = Some(key.0.clone());
+                    self.art_target.set(target);
+                    self.art.set_texture(None);
+                    self.art_slot.set_visible_child_name("none");
+                    self.request_cover(seq, key.0, target);
+                }
+            }
         }
     }
 
@@ -934,5 +1203,49 @@ impl Board {
             );
             self.players.append(&b);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tick_only_runs_when_open_visible_and_playing() {
+        assert!(should_tick(true, false, Some(Status::Playing)));
+        assert!(!should_tick(true, true, Some(Status::Playing)));
+        assert!(!should_tick(true, false, Some(Status::Paused)));
+        assert!(!should_tick(true, false, Some(Status::Stopped)));
+        assert!(!should_tick(true, false, None));
+        assert!(!should_tick(false, false, Some(Status::Playing)));
+    }
+
+    #[test]
+    fn busy_guard_blocks_overlap_and_releases_on_drop() {
+        static TEST_BUSY: AtomicBool = AtomicBool::new(false);
+        let g = BusyGuard::try_acquire(&TEST_BUSY).expect("first acquire");
+        assert!(BusyGuard::try_acquire(&TEST_BUSY).is_none());
+        drop(g);
+        assert!(BusyGuard::try_acquire(&TEST_BUSY).is_some());
+    }
+
+    #[test]
+    fn run_with_timeout_returns_output_and_kills_stuck_child() {
+        let mut fast = Command::new("sh");
+        fast.args(["-c", "printf hello"]);
+        assert_eq!(
+            run_with_timeout(fast, Duration::from_secs(2)).as_deref(),
+            Some("hello")
+        );
+
+        let mut slow = Command::new("sh");
+        slow.args(["-c", "sleep 5"]);
+        let start = Instant::now();
+        assert_eq!(run_with_timeout(slow, Duration::from_millis(150)), None);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "stuck child took too long: {:?}",
+            start.elapsed()
+        );
     }
 }
