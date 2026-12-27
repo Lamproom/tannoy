@@ -49,7 +49,8 @@ monitor captures of swaync, Telegraph, dunst and mako, wpctl output). D-Bus valu
 `MValue`s in `dbus.rs`; everything after that is testable without a bus.
 Add a recorded sample when you touch a parser.
 
-`tools/fake-desktop.py` is a Hyprland event socket and a swaync for e2e.
+`tools/fake-desktop.py` is a Hyprland event socket, a swaync and a Logbook
+daemon for e2e.
 `tools/fake-player.py` owns an MPRIS name and behaves like a player (it
 needs python-gobject). Use it instead of pressing play on real media.
 

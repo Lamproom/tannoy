@@ -405,11 +405,13 @@ JSON, so one could hand another a click. None of them needs the others.
 ## Cost
 
 The daemon holds one D-Bus connection and sleeps until a player, the
-notification daemon or Hyprland sends a signal. It starts no processes to sample anything. Cover downloads
-run on a helper thread with a timeout and never hold up the bar. With the
-drawer open it adds one `Position` read a second. `bar.progress` adds a bar
-redraw for every 2% of a playing track (about every 4 seconds in a 3 minute
-song, never more than one a second) and none while paused.
+notification daemon, the compositor, PipeWire or Logbook sends a signal (niri
+is asked for its casts every 2 seconds). It starts no processes to sample
+anything. Cover downloads run on a helper thread with a timeout and never hold
+up the bar. With the drawer open it adds one `Position` read a second.
+`bar.progress` adds a bar redraw for every 2% of a playing track (about every
+4 seconds in a 3 minute song, never more than one a second) and none while
+paused.
 
 ## Development
 

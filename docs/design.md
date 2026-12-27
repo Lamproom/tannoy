@@ -70,7 +70,8 @@ flowchart LR
 | Cover cache | `$XDG_CACHE_HOME/tannoy/art/` | `TANNOY_CACHE_DIR` |
 | Socket | `$XDG_RUNTIME_DIR/tannoy/tannoy.sock` | `TANNOY_RUNTIME_DIR` |
 | Daemon lock | `$XDG_RUNTIME_DIR/tannoy/daemon.lock` | `TANNOY_RUNTIME_DIR` |
-| The share now running | `$XDG_RUNTIME_DIR/tannoy/share` | `TANNOY_RUNTIME_DIR` |
+| The share the compositor reports now | `$XDG_RUNTIME_DIR/tannoy/share` | `TANNOY_RUNTIME_DIR` |
+| The cast PipeWire or Logbook has now | `$XDG_RUNTIME_DIR/tannoy/cast` | `TANNOY_RUNTIME_DIR` |
 
 The runtime, state and cover directories are mode 0700, the socket and the
 logs 0600. With `TANNOY_RUNTIME_DIR` set the drawer also keeps its part of

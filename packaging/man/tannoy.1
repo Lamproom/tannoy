@@ -13,10 +13,12 @@ waybar module with its cover.
 Clicking the module opens a drawer
 .RB ( tannoy\-board )
 with the cover, a scrub bar, the controls and the players.
-While do not disturb is on (swaync, dunst or mako) or the screen is shared
-(Hyprland), titles and covers stay off the screen; they come back once nobody
-copies the bar, about two seconds after the share ends, or up to half a minute
-after one that stood still.
+While do not disturb is on (swaync, dunst or mako) or the screen is shared,
+titles and covers stay off the screen.
+A share counts when PipeWire carries it or Logbook records it, on any
+compositor, and when the compositor reports it (Hyprland, niri).
+They come back about two seconds after the share ends, or up to half a minute
+after one only Hyprland reported that stood still.
 .PP
 One binary is the daemon, the waybar module and the command line.
 Commands start the daemon when it is not running, except
