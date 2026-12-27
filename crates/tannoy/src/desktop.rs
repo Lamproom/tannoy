@@ -252,25 +252,36 @@ fn apply_shares(d: &Shared, shares: &Shares, instance: &str) {
     }
 }
 
-fn share_watch(d: &Shared, on: bool) {
+fn set_share_state(d: &Shared, watch: bool, unsupported: Option<String>) {
     let mut st = d.lock();
-    if st.m.set_share_watch(on) {
+    let changed = st.m.set_share_watch(watch) | st.m.set_share_unsupported(unsupported);
+    if changed {
         daemon::refresh(d, &mut st);
     }
 }
 
 /// Screen shares from Hyprland's event socket. With no Hyprland this sleeps
 /// until one starts; when one goes away it looks for the next, since the
-/// daemon outlives it.
+/// daemon outlives it. On other compositors, screen-share detection is marked
+/// unsupported explicitly instead of silently reporting not sharing.
 fn watch_screencast(d: Shared, Resumed(resumed): Resumed) {
+    if let screencast::Support::Unsupported(wm) = screencast::support() {
+        eprintln!(
+            "tannoy: screen-share detection is unsupported on {wm}; titles will not auto-hide during screen shares"
+        );
+        set_share_state(&d, false, Some(format!("unsupported on {wm}")));
+        return;
+    }
     let open = || {
         screencast::sockets()
             .into_iter()
             .find_map(|p| Some((screencast::instance(&p), UnixStream::connect(&p).ok()?)))
     };
     let mut running = resumed;
+    let mut warned_unknown = false;
     loop {
         if let Some((instance, stream)) = open() {
+            warned_unknown = false;
             // Cut off from the same Hyprland in the middle of a share: its
             // end may have been missed. Another one starts with none.
             let shares = if running.as_deref() == Some(&instance) {
@@ -279,16 +290,38 @@ fn watch_screencast(d: Shared, Resumed(resumed): Resumed) {
                 Shares::default()
             };
             apply_shares(&d, &shares, &instance);
-            share_watch(&d, true);
+            set_share_state(&d, true, None);
             let shares = read_shares(&d, stream, shares, &instance);
             running = shares.sharing().then_some(instance);
-            share_watch(&d, false);
+            set_share_state(
+                &d,
+                false,
+                Some("unknown: disconnected from Hyprland".into()),
+            );
             std::thread::sleep(Duration::from_secs(1));
             continue;
         }
         // Hyprland is gone, and the share with it.
         if running.take().is_some() {
             apply_shares(&d, &Shares::default(), "");
+        }
+        if let screencast::Support::Unsupported(wm) = screencast::support() {
+            eprintln!(
+                "tannoy: screen-share detection is unsupported on {wm}; titles will not auto-hide during screen shares"
+            );
+            set_share_state(&d, false, Some(format!("unsupported on {wm}")));
+            return;
+        }
+        set_share_state(
+            &d,
+            false,
+            Some("unknown: no Hyprland compositor detected".into()),
+        );
+        if !warned_unknown {
+            eprintln!(
+                "tannoy: no Hyprland event socket found; screen-share detection is unknown until Hyprland answers"
+            );
+            warned_unknown = true;
         }
         let Some(dir) = screencast::hypr_dir() else {
             return;

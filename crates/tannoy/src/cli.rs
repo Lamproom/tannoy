@@ -429,6 +429,8 @@ fn status(json: bool) -> Result<i32> {
     );
     if s.sharing {
         println!("{:<10}the screen is shared", "share");
+    } else if let Some(why) = &s.share_unsupported {
+        println!("{:<10}{why}", "share");
     }
     if let Some(e) = &s.config_error {
         println!("\nconfig: {e}");
@@ -582,18 +584,38 @@ fn bus_checks(cfg: &Config) -> bool {
 /// What screen share hiding amounts to now. The daemon is asked, not this
 /// process's environment: the daemon is what watches.
 #[cfg(target_os = "linux")]
-fn share_check(on: bool, hyprland: bool, watched: Option<bool>) -> (Option<bool>, &'static str) {
-    match (on, hyprland, watched) {
-        (false, _, _) => (None, "dnd.screen_share is off"),
-        (_, false, _) => (None, "not under Hyprland; shares are not seen"),
-        (_, _, None) => (None, "not watched for: the daemon is not running"),
-        (_, _, Some(true)) => (
-            Some(true),
-            "watched for; titles hide while the screen is shared",
+fn share_check(
+    on: bool,
+    support: tannoy_core::screencast::Support,
+    watched: Option<bool>,
+) -> (Option<bool>, String) {
+    use tannoy_core::screencast::Support;
+    match (on, support, watched) {
+        (false, _, _) => (None, "dnd.screen_share is off".into()),
+        (_, Support::Unsupported(wm), _) => (
+            None,
+            format!(
+                "unsupported on {wm}; screen shares cannot be detected, titles stay shown unless DND is on"
+            ),
         ),
-        (_, _, Some(false)) => (
+        (_, Support::Unknown, Some(true)) => (
+            Some(true),
+            "watched for; titles hide while the screen is shared".into(),
+        ),
+        (_, Support::Unknown, _) => (
+            None,
+            "unknown (not under Hyprland; screen shares cannot be detected)".into(),
+        ),
+        (_, Support::Supported, None) => {
+            (None, "not watched for: the daemon is not running".into())
+        }
+        (_, Support::Supported, Some(true)) => (
+            Some(true),
+            "watched for; titles hide while the screen is shared".into(),
+        ),
+        (_, Support::Supported, Some(false)) => (
             Some(false),
-            "the daemon is not connected to Hyprland; run `tannoy restart`",
+            "the daemon is not connected to Hyprland; run `tannoy restart`".into(),
         ),
     }
 }
@@ -603,10 +625,10 @@ fn share_check(on: bool, hyprland: bool, watched: Option<bool>) -> (Option<bool>
 fn desktop_checks(cfg: &Config, snap: Option<&Snapshot>) -> bool {
     let (ok, text) = share_check(
         cfg.dnd.screen_share,
-        bar_anchor::compositor() == Some("Hyprland"),
+        tannoy_core::screencast::support(),
         snap.map(|s| s.share_watch),
     );
-    check(ok, "screen share", text);
+    check(ok, "screen share", &text);
     let failed = ok == Some(false);
     match bar_anchor::compositor() {
         Some("Hyprland") => check(
@@ -810,11 +832,23 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn share_hiding_is_only_ok_when_the_daemon_watches() {
-        assert_eq!(share_check(true, true, Some(true)).0, Some(true));
-        assert_eq!(share_check(true, true, Some(false)).0, Some(false));
-        assert_eq!(share_check(true, true, None).0, None);
-        assert_eq!(share_check(true, false, Some(false)).0, None);
-        assert_eq!(share_check(false, true, Some(false)).0, None);
+        use tannoy_core::screencast::Support;
+        assert_eq!(
+            share_check(true, Support::Supported, Some(true)).0,
+            Some(true)
+        );
+        assert_eq!(
+            share_check(true, Support::Supported, Some(false)).0,
+            Some(false)
+        );
+        assert_eq!(share_check(true, Support::Supported, None).0, None);
+        let (ok, text) = share_check(true, Support::Unsupported("sway"), Some(false));
+        assert_eq!(ok, None);
+        assert!(text.contains("unsupported on sway"), "{text}");
+        let (ok, text) = share_check(true, Support::Unknown, Some(false));
+        assert_eq!(ok, None);
+        assert!(text.contains("unknown"), "{text}");
+        assert_eq!(share_check(false, Support::Supported, Some(false)).0, None);
     }
 
     #[test]

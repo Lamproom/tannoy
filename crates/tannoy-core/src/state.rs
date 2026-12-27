@@ -72,6 +72,8 @@ pub struct Model {
     pub capturing: bool,
     /// Hyprland's event socket is being read.
     pub share_watch: bool,
+    /// Why screen-share detection is unavailable, or `None` when watching.
+    pub share_unsupported: Option<String>,
     /// The bar should redraw with nothing new to see (see
     /// [`crate::screencast`]).
     nudge: bool,
@@ -348,6 +350,12 @@ impl Model {
         std::mem::replace(&mut self.share_watch, on) != on
     }
 
+    /// Why screen-share detection is unavailable, or `None` when watching.
+    /// True when it changed.
+    pub fn set_share_unsupported(&mut self, reason: Option<String>) -> bool {
+        std::mem::replace(&mut self.share_unsupported, reason.clone()) != reason
+    }
+
     /// `tannoy pick <query>`: the key picked (`None` for auto), or why
     /// nothing matched. The caller saves it.
     pub fn pick(&mut self, query: Option<&str>) -> Result<Option<String>, String> {
@@ -456,6 +464,7 @@ impl Model {
             sharing: self.sharing,
             capturing: self.capturing,
             share_watch: self.share_watch,
+            share_unsupported: self.share_unsupported.clone(),
             art: self.art_path.clone(),
             config_error: self.cfg_error.clone(),
         };

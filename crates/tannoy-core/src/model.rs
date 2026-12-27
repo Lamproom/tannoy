@@ -216,6 +216,11 @@ pub struct Snapshot {
     pub capturing: bool,
     /// Screen shares are being watched for: Hyprland's event socket is open.
     pub share_watch: bool,
+    /// Why screen-share detection is unavailable (for example an unsupported
+    /// compositor such as sway or niri, or no Hyprland socket yet), so callers
+    /// do not silently treat the user as not sharing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_unsupported: Option<String>,
     /// The active track's cover, cached on disk.
     pub art: Option<String>,
     pub config_error: Option<String>,

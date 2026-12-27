@@ -36,20 +36,43 @@ pub const UNSURE: f64 = 30.0 * 60.0;
 /// The same, once a start arrives: most likely that share, which stood still.
 pub const UNSURE_AFTER_START: f64 = 120.0;
 
-/// The event sockets to try, best first: this session's Hyprland, then the
-/// others under `$XDG_RUNTIME_DIR/hypr`, newest first. The daemon outlives a
-/// compositor that restarts, and can start before its environment names one.
+/// Whether screen-share detection is supported under the active compositor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Support {
+    /// Hyprland's event socket reports screen shares.
+    Supported,
+    /// A known compositor without screencast IPC (`sway`, `niri`, etc.).
+    Unsupported(&'static str),
+    /// No supported compositor IPC answers right now (may start or restart later).
+    Unknown,
+}
+
+/// Whether this session's compositor supports screen-share detection,
+/// checked through `bar_anchor::compositor()`.
+pub fn support() -> Support {
+    support_for(bar_anchor::compositor())
+}
+
+fn support_for(compositor: Option<&'static str>) -> Support {
+    match compositor {
+        Some("Hyprland") => Support::Supported,
+        Some(other) => Support::Unsupported(other),
+        None => Support::Unknown,
+    }
+}
+
+/// The event sockets to try, best first: this session's Hyprland via
+/// `bar_anchor::hypr::socket()`, then the others under `$XDG_RUNTIME_DIR/hypr`,
+/// newest first. The daemon outlives a compositor that restarts, and can start
+/// before its environment names one; this fallback stays until `bar-anchor v0.9.0`
+/// provides daemon-resilient event-socket / screencast helpers.
 pub fn sockets() -> Vec<PathBuf> {
-    let own = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").map(PathBuf::from);
+    if matches!(support(), Support::Unsupported(_)) {
+        return vec![];
+    }
     let mut out = vec![];
-    let dirs = [
-        std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("hypr")),
-        own.is_some().then(|| PathBuf::from("/tmp/hypr")),
-    ];
-    for dir in dirs.into_iter().flatten() {
-        if let Some(sig) = &own {
-            out.push(dir.join(sig).join(".socket2.sock"));
-        }
+    if let Some(sock) = bar_anchor::hypr::socket() {
+        out.push(sock.with_file_name(".socket2.sock"));
     }
     if let Some(dir) = hypr_dir()
         && let Ok(rd) = std::fs::read_dir(dir)
@@ -386,5 +409,13 @@ mod tests {
             )),
             "abc_1"
         );
+    }
+
+    #[test]
+    fn support_distinguishes_hyprland_other_compositors_and_unknown() {
+        assert_eq!(support_for(Some("Hyprland")), Support::Supported);
+        assert_eq!(support_for(Some("sway")), Support::Unsupported("sway"));
+        assert_eq!(support_for(Some("niri")), Support::Unsupported("niri"));
+        assert_eq!(support_for(None), Support::Unknown);
     }
 }
