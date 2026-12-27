@@ -37,74 +37,50 @@ pub const UNSURE: f64 = 30.0 * 60.0;
 pub const UNSURE_AFTER_START: f64 = 120.0;
 
 /// Whether screen-share detection is supported under the active compositor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Support {
-    /// Hyprland's event socket reports screen shares.
-    Supported,
-    /// A known compositor without screencast IPC (`sway`, `niri`, etc.).
-    Unsupported(&'static str),
+    /// Hyprland's `.socket2.sock` reports screencast events.
+    EventStream,
+    /// The compositor answers point-in-time screencast queries (such as niri `Casts`).
+    Polled,
+    /// The active compositor does not expose screen shares.
+    Unsupported(String),
     /// No supported compositor IPC answers right now (may start or restart later).
     Unknown,
 }
 
 /// Whether this session's compositor supports screen-share detection,
-/// checked through `bar_anchor::compositor()`.
+/// checked through `bar_anchor::wm::screencasting()`.
 pub fn support() -> Support {
-    support_for(bar_anchor::compositor())
+    support_for(bar_anchor::wm::screencasting())
 }
 
-fn support_for(compositor: Option<&'static str>) -> Support {
-    match compositor {
-        Some("Hyprland") => Support::Supported,
-        Some(other) => Support::Unsupported(other),
-        None => Support::Unknown,
+fn support_for(status: bar_anchor::wm::Result<bar_anchor::wm::ScreencastStatus>) -> Support {
+    use bar_anchor::wm::ScreencastStatus;
+    match status {
+        Ok(ScreencastStatus::EventStreamOnly { .. }) => Support::EventStream,
+        Ok(ScreencastStatus::Active { .. } | ScreencastStatus::Inactive) => Support::Polled,
+        Ok(ScreencastStatus::Unsupported { reason, .. }) => Support::Unsupported(reason),
+        Err(_) => Support::Unknown,
     }
 }
 
-/// The event sockets to try, best first: this session's Hyprland via
-/// `bar_anchor::hypr::socket()`, then the others under `$XDG_RUNTIME_DIR/hypr`,
-/// newest first. The daemon outlives a compositor that restarts, and can start
-/// before its environment names one; this fallback stays until `bar-anchor v0.9.0`
-/// provides daemon-resilient event-socket / screencast helpers.
+/// The Hyprland event sockets to try, best first, delegated to `bar-anchor`.
 pub fn sockets() -> Vec<PathBuf> {
-    if matches!(support(), Support::Unsupported(_)) {
+    if matches!(support(), Support::Unsupported(_) | Support::Polled) {
         return vec![];
     }
-    let mut out = vec![];
-    if let Some(sock) = bar_anchor::hypr::socket() {
-        out.push(sock.with_file_name(".socket2.sock"));
-    }
-    if let Some(dir) = hypr_dir()
-        && let Ok(rd) = std::fs::read_dir(dir)
-    {
-        let mut found: Vec<_> = rd
-            .flatten()
-            .filter_map(|e| {
-                let p = e.path().join(".socket2.sock");
-                let t = std::fs::metadata(&p).and_then(|m| m.modified()).ok()?;
-                Some((t, p))
-            })
-            .collect();
-        found.sort_by_key(|f| std::cmp::Reverse(f.0));
-        out.extend(found.into_iter().map(|(_, p)| p));
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    out.retain(|p| p.exists() && seen.insert(p.clone()));
-    out
+    bar_anchor::hypr::event_sockets()
 }
 
 /// Where Hyprland keeps a directory per running instance.
 pub fn hypr_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("hypr"))
+    bar_anchor::hypr::runtime_dir()
 }
 
 /// The instance an event socket belongs to (its directory's name).
 pub fn instance(socket: &std::path::Path) -> String {
-    socket
-        .parent()
-        .and_then(|p| p.file_name())
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
+    bar_anchor::hypr::instance(socket).unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -198,16 +174,12 @@ impl Shares {
 
     /// Applies one line from the event socket.
     pub fn apply(&mut self, line: &str, now: f64) {
-        let Some((event, data)) = line.trim_end().split_once(">>") else {
+        let Some(ev) = bar_anchor::hypr::parse_screencast_event(line) else {
             return;
         };
-        if event != "screencast" {
-            return;
-        }
-        let (state, kind) = data.split_once(',').unwrap_or((data, ""));
-        match state {
-            "1" => {
-                *self.running.entry(kind.to_string()).or_default() += 1;
+        match ev {
+            bar_anchor::wm::ScreencastEvent::Started { kind } => {
+                *self.running.entry(kind).or_default() += 1;
                 if self.probing() {
                     // Still there, only still: look less often.
                     self.hold = (self.hold * 2.0).min(MAX_HOLD);
@@ -215,8 +187,8 @@ impl Shares {
                 self.phase = Phase::Clear;
                 self.unsure = self.unsure.map(|t| t.min(now + UNSURE_AFTER_START));
             }
-            "0" => {
-                let known = self.running.get_mut(kind).filter(|n| **n > 0);
+            bar_anchor::wm::ScreencastEvent::Stopped { kind } => {
+                let known = self.running.get_mut(&kind).filter(|n| **n > 0);
                 match known {
                     Some(n) => *n -= 1,
                     // The stop of a share that started before this reader.
@@ -227,7 +199,6 @@ impl Shares {
                     self.stopped(now);
                 }
             }
-            _ => {}
         }
     }
 }
@@ -413,9 +384,26 @@ mod tests {
 
     #[test]
     fn support_distinguishes_hyprland_other_compositors_and_unknown() {
-        assert_eq!(support_for(Some("Hyprland")), Support::Supported);
-        assert_eq!(support_for(Some("sway")), Support::Unsupported("sway"));
-        assert_eq!(support_for(Some("niri")), Support::Unsupported("niri"));
-        assert_eq!(support_for(None), Support::Unknown);
+        use bar_anchor::wm::{Compositor, Error, ScreencastStatus};
+        assert_eq!(
+            support_for(Ok(ScreencastStatus::EventStreamOnly {
+                compositor: Compositor::Hyprland,
+            })),
+            Support::EventStream
+        );
+        assert_eq!(
+            support_for(Ok(ScreencastStatus::Active { count: 1 })),
+            Support::Polled
+        );
+        assert_eq!(support_for(Ok(ScreencastStatus::Inactive)), Support::Polled);
+        let reason = "sway IPC does not report screen shares".to_string();
+        assert_eq!(
+            support_for(Ok(ScreencastStatus::Unsupported {
+                compositor: Compositor::Sway,
+                reason: reason.clone(),
+            })),
+            Support::Unsupported(reason)
+        );
+        assert_eq!(support_for(Err(Error::NoCompositor)), Support::Unknown);
     }
 }

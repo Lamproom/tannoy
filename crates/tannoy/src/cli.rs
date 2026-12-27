@@ -592,11 +592,9 @@ fn share_check(
     use tannoy_core::screencast::Support;
     match (on, support, watched) {
         (false, _, _) => (None, "dnd.screen_share is off".into()),
-        (_, Support::Unsupported(wm), _) => (
+        (_, Support::Unsupported(reason), _) => (
             None,
-            format!(
-                "unsupported on {wm}; screen shares cannot be detected, titles stay shown unless DND is on"
-            ),
+            format!("unsupported ({reason}); titles stay shown unless DND is on"),
         ),
         (_, Support::Unknown, Some(true)) => (
             Some(true),
@@ -604,18 +602,18 @@ fn share_check(
         ),
         (_, Support::Unknown, _) => (
             None,
-            "unknown (not under Hyprland; screen shares cannot be detected)".into(),
+            "unknown (no compositor with screen-share IPC detected)".into(),
         ),
-        (_, Support::Supported, None) => {
+        (_, Support::EventStream | Support::Polled, None) => {
             (None, "not watched for: the daemon is not running".into())
         }
-        (_, Support::Supported, Some(true)) => (
+        (_, Support::EventStream | Support::Polled, Some(true)) => (
             Some(true),
             "watched for; titles hide while the screen is shared".into(),
         ),
-        (_, Support::Supported, Some(false)) => (
+        (_, Support::EventStream | Support::Polled, Some(false)) => (
             Some(false),
-            "the daemon is not connected to Hyprland; run `tannoy restart`".into(),
+            "the daemon is not watching screen shares; run `tannoy restart`".into(),
         ),
     }
 }
@@ -834,21 +832,26 @@ mod tests {
     fn share_hiding_is_only_ok_when_the_daemon_watches() {
         use tannoy_core::screencast::Support;
         assert_eq!(
-            share_check(true, Support::Supported, Some(true)).0,
+            share_check(true, Support::EventStream, Some(true)).0,
             Some(true)
         );
+        assert_eq!(share_check(true, Support::Polled, Some(true)).0, Some(true));
         assert_eq!(
-            share_check(true, Support::Supported, Some(false)).0,
+            share_check(true, Support::EventStream, Some(false)).0,
             Some(false)
         );
-        assert_eq!(share_check(true, Support::Supported, None).0, None);
-        let (ok, text) = share_check(true, Support::Unsupported("sway"), Some(false));
+        assert_eq!(share_check(true, Support::EventStream, None).0, None);
+        let reason = "sway IPC does not report screen shares".to_string();
+        let (ok, text) = share_check(true, Support::Unsupported(reason.clone()), Some(false));
         assert_eq!(ok, None);
-        assert!(text.contains("unsupported on sway"), "{text}");
+        assert!(text.contains(&reason), "{text}");
         let (ok, text) = share_check(true, Support::Unknown, Some(false));
         assert_eq!(ok, None);
         assert!(text.contains("unknown"), "{text}");
-        assert_eq!(share_check(false, Support::Supported, Some(false)).0, None);
+        assert_eq!(
+            share_check(false, Support::EventStream, Some(false)).0,
+            None
+        );
     }
 
     #[test]

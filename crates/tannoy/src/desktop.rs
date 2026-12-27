@@ -260,17 +260,67 @@ fn set_share_state(d: &Shared, watch: bool, unsupported: Option<String>) {
     }
 }
 
-/// Screen shares from Hyprland's event socket. With no Hyprland this sleeps
-/// until one starts; when one goes away it looks for the next, since the
-/// daemon outlives it. On other compositors, screen-share detection is marked
-/// unsupported explicitly instead of silently reporting not sharing.
+/// Polls a compositor that answers point-in-time screencast queries (such as
+/// niri `Casts`). Returns `true` when detection is unsupported and the thread
+/// should stop, or `false` to switch back to the Hyprland event-socket loop.
+fn poll_screencast(d: &Shared) -> bool {
+    use bar_anchor::wm::ScreencastStatus;
+    let set = |sharing: bool, watch: bool, unsupported: Option<String>| {
+        let mut st = d.lock();
+        if st.m.sharing && !sharing {
+            save_share(None);
+        }
+        let changed = st.m.set_sharing(sharing, false)
+            | st.m.set_share_watch(watch)
+            | st.m.set_share_unsupported(unsupported);
+        if changed {
+            daemon::refresh(d, &mut st);
+        }
+    };
+    loop {
+        match bar_anchor::wm::screencasting() {
+            Ok(ScreencastStatus::Active { .. }) => set(true, true, None),
+            Ok(ScreencastStatus::Inactive) => set(false, true, None),
+            Ok(ScreencastStatus::Unsupported { reason, .. }) => {
+                eprintln!(
+                    "tannoy: screen-share detection is unsupported: {reason}; titles will not auto-hide during screen shares"
+                );
+                set(false, false, Some(format!("unsupported: {reason}")));
+                return true;
+            }
+            Ok(ScreencastStatus::EventStreamOnly { .. }) => return false,
+            Err(_) => {
+                set(
+                    false,
+                    false,
+                    Some("unknown: disconnected from compositor".into()),
+                );
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// Screen shares from the active compositor (`bar_anchor::wm::screencasting()`
+/// and Hyprland's event socket). With no Hyprland this sleeps until one starts;
+/// when one goes away it looks for the next, since the daemon outlives it. On
+/// unsupported compositors, screen-share detection is marked unsupported
+/// explicitly instead of silently reporting not sharing.
 fn watch_screencast(d: Shared, Resumed(resumed): Resumed) {
-    if let screencast::Support::Unsupported(wm) = screencast::support() {
-        eprintln!(
-            "tannoy: screen-share detection is unsupported on {wm}; titles will not auto-hide during screen shares"
-        );
-        set_share_state(&d, false, Some(format!("unsupported on {wm}")));
-        return;
+    match screencast::support() {
+        screencast::Support::Unsupported(reason) => {
+            eprintln!(
+                "tannoy: screen-share detection is unsupported: {reason}; titles will not auto-hide during screen shares"
+            );
+            set_share_state(&d, false, Some(format!("unsupported: {reason}")));
+            return;
+        }
+        screencast::Support::Polled => {
+            if poll_screencast(&d) {
+                return;
+            }
+        }
+        screencast::Support::EventStream | screencast::Support::Unknown => {}
     }
     let open = || {
         screencast::sockets()
@@ -305,12 +355,21 @@ fn watch_screencast(d: Shared, Resumed(resumed): Resumed) {
         if running.take().is_some() {
             apply_shares(&d, &Shares::default(), "");
         }
-        if let screencast::Support::Unsupported(wm) = screencast::support() {
-            eprintln!(
-                "tannoy: screen-share detection is unsupported on {wm}; titles will not auto-hide during screen shares"
-            );
-            set_share_state(&d, false, Some(format!("unsupported on {wm}")));
-            return;
+        match screencast::support() {
+            screencast::Support::Unsupported(reason) => {
+                eprintln!(
+                    "tannoy: screen-share detection is unsupported: {reason}; titles will not auto-hide during screen shares"
+                );
+                set_share_state(&d, false, Some(format!("unsupported: {reason}")));
+                return;
+            }
+            screencast::Support::Polled => {
+                if poll_screencast(&d) {
+                    return;
+                }
+                continue;
+            }
+            screencast::Support::EventStream | screencast::Support::Unknown => {}
         }
         set_share_state(
             &d,
