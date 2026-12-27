@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end check of the real daemon, bar module and CLI against fake MPRIS
-# players, a fake Hyprland event socket and a fake swaync, on a private session
-# bus. Needs dbus-run-session, jq and python-gobject (tools/fake-*.py).
+# players, a fake Hyprland event socket, a fake Logbook and a fake swaync, on a
+# private session bus and with no PipeWire. Needs dbus-run-session, jq and python-gobject (tools/fake-*.py).
 #
 #   tools/e2e.sh [path/to/tannoy]      (default: target/debug/tannoy)
 #
@@ -14,6 +14,7 @@ if [[ -z ${TANNOY_E2E_INNER:-} ]]; then
   [[ -x $bin ]] || { echo "e2e: no tannoy at $bin (cargo build first)" >&2; exit 1; }
   # A private bus, and nothing from the desktop this may run on.
   exec env -u HYPRLAND_INSTANCE_SIGNATURE -u WAYLAND_DISPLAY \
+    -u PIPEWIRE_RUNTIME_DIR -u PIPEWIRE_REMOTE -u LOGBOOK_RUNTIME_DIR \
     TANNOY_E2E_INNER=1 TANNOY_BIN="$bin" \
     dbus-run-session -- "$0"
 fi
@@ -25,7 +26,8 @@ python=${PYTHON:-python3}
 root=$(mktemp -d /tmp/tn-e2e.XXXXXX)
 export TANNOY_RUNTIME_DIR=$root/run TANNOY_STATE_DIR=$root/state
 export TANNOY_CACHE_DIR=$root/cache TANNOY_CONFIG_DIR=$root/config
-# Where Hyprland's sockets are looked for: never the real one's.
+# Where Hyprland's, PipeWire's and Logbook's sockets are looked for: never the
+# real ones'.
 export XDG_RUNTIME_DIR=$root/xdg
 mkdir -p "$TANNOY_CONFIG_DIR" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
@@ -239,6 +241,36 @@ hypr 'screencast>>1,window'
 expect "its shares hide the track" "$hidden"
 hypr 'screencast>>0,window'
 WAIT=100 expect "until they end" "$shown"
+
+# ---- PipeWire and Logbook
+
+expect "a PipeWire that does not answer is not taken for an idle screen" \
+  'status | jq -e ".pipewire_watch == false and (.pipewire_error | length > 0)"'
+expect "and the doctor fails on it" '{ "$tannoy" doctor || true; } | grep -q "^fail.*pipewire"'
+mkfifo "$root/logbook.in"
+"$python" "$here/fake-desktop.py" logbook "$XDG_RUNTIME_DIR/logbook/logbook.sock" \
+  < "$root/logbook.in" &
+pids+=($!)
+exec 7> "$root/logbook.in"
+logbook() { echo "$1" >&7; }
+logbook on
+WAIT=100 expect "a recording Logbook hides the track" "$hidden"
+lines=$(wc -l < "$root/bar.out")
+hypr 'screencast>>1,monitor' 'screencast>>0,monitor'
+always "a share that stops beside it is not probed" "$hidden && ! $probed" 25
+(( $(wc -l < "$root/bar.out") == lines )) || fail "the bar was redrawn during the recording"
+old=$(pgrep -f "^$tannoy daemon")
+run restart
+expect "restart ends the watch and replaces the daemon" \
+  '[[ $(pgrep -f "^$tannoy daemon") != "$old" ]] && status | jq -e .sharing'
+expect "the recording still hides the track" "$hidden"
+always "and goes on hiding it" "$hidden" 30
+if tail -n +"$((lines + 1))" "$root/bar.out" | grep -q SECRET; then
+  fail "the title reached the bar during the recording"
+fi
+logbook off
+expect "the end of it is probed" "$probed"
+WAIT=100 expect "and then the title comes back" "$shown"
 
 swaync on
 expect "do not disturb hides the track everywhere" "$hidden"

@@ -19,9 +19,10 @@ for whatever you change.
   `state::Model`), the CLI and the waybar module (one binary, `tannoy`).
   Players come through the `Source` trait (`source.rs`): MPRIS on Linux
   (`mpris.rs`, zbus glue in `dbus.rs`), SMTC on Windows (`smtc.rs`), Music
-  and Spotify on macOS (`macos.rs`). Do not disturb, screen shares and the
-  waybar signal are Linux only (`desktop.rs`). A new rule about what the
-  daemon shows belongs in `state.rs` with a test, not here.
+  and Spotify on macOS (`macos.rs`). Do not disturb, screen shares (PipeWire
+  and Logbook through `bar_anchor::screencast`, which needs libpipewire, and
+  the compositor) and the waybar signal are Linux only (`desktop.rs`). A new
+  rule about what the daemon shows belongs in `state.rs` with a test, not here.
 - `tannoy-board`: the Linux GTK4 layer-shell drawer. The window, its
   placement next to the bar, the open motion and the click outside are
   `bar_anchor::drawer`'s; this crate builds what is in the panel.

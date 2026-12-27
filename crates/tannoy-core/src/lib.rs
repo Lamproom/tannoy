@@ -1,6 +1,6 @@
 //! Everything Tannoy knows that is not D-Bus or drawing: where files live,
 //! the config, the model, MPRIS parsing, the player pick, cover art, the
-//! socket protocol, the waybar reader and Hyprland's screen-share events.
+//! socket protocol, the waybar reader and the rules for screen shares.
 
 pub mod art;
 pub mod audio;

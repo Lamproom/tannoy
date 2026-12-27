@@ -11,7 +11,8 @@ this is the spec.
 1. **Signals, not polling.** Metadata, state, players and do not disturb all
    arrive as signals. Nothing samples on a timer while the drawer is
    closed. (After a screen share the daemon wakes a few times to learn
-   whether it is over; see Screen share.)
+   whether it is over, and it asks niri about casts every 2 seconds; see
+   Screen share.)
 2. **The player you meant.** Commands and the bar follow the user's pick,
    else the most recently playing player, so two open players never fight
    over the media keys.
@@ -41,6 +42,8 @@ flowchart LR
   P["MPRIS players"] -- "PropertiesChanged, Seeked" --> D["tannoy daemon"]
   S["swaync, Telegraph, dunst or mako"] -- "SubscribeV2, PropertiesChanged" --> D
   Y["Hyprland event socket"] -- "screencast" --> D
+  V["PipeWire graph"] -- "video nodes, links" --> D
+  L["Logbook"] -- "recording" --> D
   N["dbus-daemon"] -- "NameOwnerChanged" --> D
   D <-- "local socket, JSON lines" --> B["tannoy-board (GTK4 layer-shell)"]
   D -- socket --> W["tannoy bar<br/>waybar custom module"]
@@ -107,7 +110,7 @@ everywhere.
 | Raise | `Raise` where the player has it | no | AppleScript `activate` |
 | Socket | Unix socket, 0600 | localhost TCP port and a random token in `%LOCALAPPDATA%\tannoy\run\tannoy.port`; a client's first line is `AUTH <token>` | Unix socket, 0600 |
 | Lock | `flock` | the lock file opened with no sharing | `flock` |
-| Do not disturb, screen shares | swaync, Telegraph, dunst, mako; Hyprland | not yet | not yet |
+| Do not disturb, screen shares | swaync, Telegraph, dunst, mako; PipeWire, Logbook, Hyprland, niri | not yet | not yet |
 | Bar and drawer | waybar module, layer-shell drawer | not yet: `tannoy status` and the media commands | not yet: `tannoy status` and the media commands |
 | Config reload | inotify | `tannoy restart` | `tannoy restart` |
 
@@ -336,15 +339,49 @@ on), and it is asked again after 2, 10 and 30 seconds.
 
 ## Screen share
 
-Under Hyprland the daemon also reads Hyprland's event socket
-(`.socket2.sock` beside the IPC socket), on its own thread, for the line
-`screencast>>STATE,KIND`. With `dnd.screen_share = true` (the default), a
-share hides titles exactly as do not disturb does (the bar, `tannoy art`, the
-drawer and `tannoy status`). The snapshot's `sharing` says whether a share is
-running, and `hidden` covers both reasons. The bar's tooltip, the drawer's
-card and `tannoy status` say which one is hiding the title. Notifications are
-left to the notification daemon: Tannoy does not turn on do not disturb for a
-share.
+With `dnd.screen_share = true` (the default), a share hides titles exactly as
+do not disturb does (the bar, `tannoy art`, the drawer and `tannoy status`).
+The snapshot's `sharing` says whether a share is running, and `hidden` covers
+both reasons. The bar's tooltip, the drawer's card and `tannoy status` say
+which one is hiding the title. Notifications are left to the notification
+daemon: Tannoy does not turn on do not disturb for a share.
+
+Two sources are watched, each on its own thread, and either one hides titles
+(`tannoy_core::screencast::union`):
+
+| Source | Sees | Misses |
+|---|---|---|
+| `Casts`: PipeWire's graph and Logbook's daemon (`bar_anchor::screencast::watch`) | Every share through a portal, on any compositor, for exactly as long as it runs; Logbook's recordings | Recorders that copy the screen from the compositor themselves (wf-recorder, grim) |
+| `Shares`: Hyprland's event socket; niri's `Casts`, asked every 2 seconds | Under Hyprland, everything that copies the screen; under niri, its casts | When a share under Hyprland is really over, hence the probe below; other compositors report nothing |
+
+### PipeWire and Logbook
+
+A cast hides titles from the moment PipeWire has a running or linked screen
+source, or Logbook records, until neither does. A screen that stands still
+stays a cast, so nothing is guessed and nothing wakes the daemon meanwhile.
+While a cast runs, the bar is not asked to redraw for the compositor's sake
+either. The redraw comes once when the cast ends, for 1.2 seconds: something
+PipeWire knows nothing of may have copied the screen beside it.
+
+PipeWire not answering is not an idle screen. The daemon logs why, keeps
+titles hidden if a cast ran when it was last heard, and connects again on its
+own (after 0.25 seconds, doubling to 5). `pipewire_watch` in the snapshot says
+whether it answers and `pipewire_error` why not; `tannoy status` prints the
+reason and `tannoy doctor` fails on it.
+
+While a cast runs, `$XDG_RUNTIME_DIR/tannoy/cast` says whether PipeWire or
+Logbook had it. A daemon that starts and finds it hides from its first snapshot
+for at least 2 seconds, since the two answer on their own time, and one that
+PipeWire carried until PipeWire has answered.
+
+The watch ends with the daemon: `daemon::retire` drops its handle, which waits
+for its threads, before the process exits. The daemon holds its lock then, so
+the watch's callback only passes updates on and never takes it.
+
+### Hyprland's event socket
+
+The daemon reads `.socket2.sock`, beside Hyprland's IPC socket, for the line
+`screencast>>STATE,KIND`.
 
 **A stop is not the end.** Hyprland sends state 1 when a client's session
 copies its first frame, and 0 when the session ends or has copied no frame
@@ -375,19 +412,22 @@ The daemon outlives the compositor and can start before its environment names
 one, so it looks for a socket that accepts: this session's signature first,
 then every directory in `$XDG_RUNTIME_DIR/hypr`, newest first. When the socket
 closes it looks again, and with none it sleeps in inotify until a directory
-appears. `share_watch` in the snapshot says whether a socket is open;
-`tannoy doctor` reports that and not its own environment.
+appears. `share_watch` in the snapshot says whether a socket is open, and
+`share_unsupported` why not; `tannoy doctor` reports that and not its own
+environment.
 
 While a share runs its Hyprland's name is in `$XDG_RUNTIME_DIR/tannoy/share`,
 so a daemon that starts in the middle of it (`tannoy restart`, an upgrade, a
 crash) hides from its first snapshot, until a stop arrives or at most 30
 minutes (2 minutes after a start, which is most likely that share again).
 
-What this cannot do: Hyprland reports a share once the client is already
-copying, so its first frames can show the title; a share that began before
-the first daemon of the session is not known until its next start; a probe
-cannot be seen while a fullscreen window covers the bar; and other compositors
-report nothing. Hyprland's own `no_screen_share` layer rule on the `waybar` and
+### What this cannot do
+
+Both sources report a share once it has begun, so its first frames can show the
+title. Of the shares only Hyprland sees, one that began before the first daemon
+of the session is not known until its next start, and a probe cannot be seen
+while a fullscreen window covers the bar. Under sway, GNOME and KDE a recorder
+that does not go through PipeWire is not seen at all. Hyprland's own `no_screen_share` layer rule on the `waybar` and
 `tannoy` namespaces keeps both out of every capture, and is what to use when
 it must never happen.
 
@@ -568,8 +608,9 @@ The snapshot (`tannoy status --json`) is `version`, `now`, `players` (each
 with `bus`, `key`, `name`, `desktop_entry`, `status`, `track`, `position`,
 `shuffle` and `loop_status` (null when the player has neither),
 `position_at`, `rate`, the `can_*` flags and `last_playing`), `active`,
-`picked`, `dnd`, `hidden`, `sharing`, `capturing` (only while true), `share_watch`, `art` and
-`config_error`. Positions and lengths
+`picked`, `dnd`, `hidden`, `sharing`, `capturing` (only while true), `share_watch`,
+`share_unsupported` (only when there is a reason), `pipewire_watch`,
+`pipewire_error` (the same), `art` and `config_error`. Positions and lengths
 are microseconds, times are Unix seconds.
 
 ## Config keys
@@ -584,7 +625,7 @@ are microseconds, times are Unix seconds.
 | `bar.namespace` | `"waybar"` | The bar's layer-shell namespace, for anchoring |
 | `dnd.hide` | `true` | Hide title and cover while do not disturb is on |
 | `dnd.text` | `""` | Text after `icon_hidden` while hidden |
-| `dnd.screen_share` | `true` | Hide title and cover while the screen is shared (Hyprland) |
+| `dnd.screen_share` | `true` | Hide title and cover while the screen is shared or recorded |
 | `dnd.mako_mode` | `"do-not-disturb"` | The mako mode that means do not disturb |
 | `art.enabled` | `true` | Cache covers for `tannoy art` and the drawer |
 | `bar.cover` | `false` | the cover at the front of the bar text, for a waybar module with `"icon": true` |

@@ -430,7 +430,10 @@ fn status(json: bool) -> Result<i32> {
     if s.sharing {
         println!("{:<10}the screen is shared", "share");
     } else if let Some(why) = &s.share_unsupported {
-        println!("{:<10}{why}", "share");
+        println!("{:<10}the compositor's: {why}", "share");
+    }
+    if let Some(why) = &s.pipewire_error {
+        println!("{:<10}not watched for shares: {why}", "pipewire");
     }
     if let Some(e) = &s.config_error {
         println!("\nconfig: {e}");
@@ -581,8 +584,30 @@ fn bus_checks(cfg: &Config) -> bool {
     failed
 }
 
-/// What screen share hiding amounts to now. The daemon is asked, not this
-/// process's environment: the daemon is what watches.
+/// Whether the shares PipeWire carries are seen, as the daemon says: whether
+/// it watches, and why not.
+#[cfg(target_os = "linux")]
+fn pipewire_check(on: bool, daemon: Option<(bool, Option<&str>)>) -> (Option<bool>, String) {
+    match (on, daemon) {
+        (false, _) => (None, "dnd.screen_share is off".into()),
+        (_, None) => (None, "not watched: the daemon is not running".into()),
+        (_, Some((true, _))) => (
+            Some(true),
+            "watched; titles hide while it carries the screen or Logbook records it".into(),
+        ),
+        (_, Some((false, why))) => (
+            Some(false),
+            format!(
+                "the daemon is not watching it ({}); the shares it carries may show titles",
+                why.unwrap_or("no reason given; run `tannoy restart`")
+            ),
+        ),
+    }
+}
+
+/// What the compositor's own report of screen shares amounts to now. The
+/// daemon is asked, not this process's environment: the daemon is what
+/// watches.
 #[cfg(target_os = "linux")]
 fn share_check(
     on: bool,
@@ -594,7 +619,7 @@ fn share_check(
         (false, _, _) => (None, "dnd.screen_share is off".into()),
         (_, Support::Unsupported(reason), _) => (
             None,
-            format!("unsupported ({reason}); titles stay shown unless DND is on"),
+            format!("unsupported ({reason}); titles only hide for shares PipeWire or Logbook sees"),
         ),
         (_, Support::Unknown, Some(true)) => (
             Some(true),
@@ -602,7 +627,7 @@ fn share_check(
         ),
         (_, Support::Unknown, _) => (
             None,
-            "unknown (no compositor with screen-share IPC detected)".into(),
+            "unknown (no compositor with screen-share IPC detected); titles only hide for shares PipeWire or Logbook sees".into(),
         ),
         (_, Support::EventStream | Support::Polled, None) => {
             (None, "not watched for: the daemon is not running".into())
@@ -618,7 +643,7 @@ fn share_check(
     }
 }
 
-/// Hyprland, the compositor and waybar. True when a check failed.
+/// Screen shares, the compositor and waybar. True when a check failed.
 #[cfg(target_os = "linux")]
 fn desktop_checks(cfg: &Config, snap: Option<&Snapshot>) -> bool {
     let (ok, text) = share_check(
@@ -627,7 +652,13 @@ fn desktop_checks(cfg: &Config, snap: Option<&Snapshot>) -> bool {
         snap.map(|s| s.share_watch),
     );
     check(ok, "screen share", &text);
-    let failed = ok == Some(false);
+    let mut failed = ok == Some(false);
+    let (ok, text) = pipewire_check(
+        cfg.dnd.screen_share,
+        snap.map(|s| (s.pipewire_watch, s.pipewire_error.as_deref())),
+    );
+    check(ok, "pipewire", &text);
+    failed |= ok == Some(false);
     match bar_anchor::compositor() {
         Some("Hyprland") => check(
             Some(true),
@@ -852,6 +883,19 @@ mod tests {
             share_check(false, Support::EventStream, Some(false)).0,
             None
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pipewire_is_only_ok_when_the_daemon_hears_it() {
+        assert_eq!(pipewire_check(true, Some((true, None))).0, Some(true));
+        let (ok, text) = pipewire_check(true, Some((false, Some("PipeWire went away"))));
+        assert_eq!(ok, Some(false));
+        assert!(text.contains("PipeWire went away"), "{text}");
+        // A daemon from before it watched PipeWire says neither.
+        assert_eq!(pipewire_check(true, Some((false, None))).0, Some(false));
+        assert_eq!(pipewire_check(true, None).0, None);
+        assert_eq!(pipewire_check(false, Some((false, None))).0, None);
     }
 
     #[test]

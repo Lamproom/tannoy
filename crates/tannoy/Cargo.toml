@@ -25,6 +25,8 @@ libc.workspace = true
 
 # MPRIS and do not disturb on the session bus.
 [target.'cfg(target_os = "linux")'.dependencies]
+# Screen shares as PipeWire carries them (needs libpipewire).
+bar-anchor = { workspace = true, features = ["screencast"] }
 zbus = { version = "6", default-features = false, features = ["default-rt"] }
 # The Stream trait, to read zbus's signal streams one at a time.
 futures-core = "0.3"

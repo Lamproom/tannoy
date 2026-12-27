@@ -3,12 +3,15 @@
 
     fake-desktop.py hyprland <socket path>   # Hyprland's .socket2.sock
     fake-desktop.py swaync                   # swaync's do not disturb
+    fake-desktop.py logbook <socket path>    # Logbook's daemon
 
-Both take commands on stdin. hyprland sends each line to whoever is
+All take commands on stdin. hyprland sends each line to whoever is
 connected (`\\xNN` escapes make any byte). swaync takes `on`, `off`, `hang`
-(stop answering) and `answer`.
+(stop answering) and `answer`. logbook takes `on` and `off`: whether it
+records the screen.
 """
 
+import json
 import os
 import socket
 import sys
@@ -38,6 +41,43 @@ def hyprland(path):
                 c.sendall(data)
             except OSError:
                 clients.remove(c)
+    os.remove(path)
+
+
+def logbook(path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(path)
+    server.listen()
+    state = {"on": False}
+    bars = []
+
+    def bar_line():
+        return (json.dumps({"class": ["screen"] if state["on"] else ["off"]}) + "\n").encode()
+
+    def serve(conn):
+        cmd = json.loads(conn.makefile().readline() or "{}")
+        if cmd.get("cmd") == "subscribe":
+            bars.append(conn)
+            conn.sendall(bar_line())
+        elif cmd.get("cmd") == "snapshot":
+            screen = {"phase": "recording"} if state["on"] else None
+            conn.sendall((json.dumps({"ok": True, "snapshot": {"screen": screen}}) + "\n").encode())
+            conn.close()
+
+    def accept():
+        while True:
+            conn, _ = server.accept()
+            threading.Thread(target=serve, args=(conn,), daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+    for line in sys.stdin:
+        state["on"] = line.strip() == "on"
+        for c in bars[:]:
+            try:
+                c.sendall(bar_line())
+            except OSError:
+                bars.remove(c)
     os.remove(path)
 
 
@@ -82,6 +122,8 @@ def swaync():
 if __name__ == "__main__":
     if sys.argv[1:2] == ["hyprland"]:
         hyprland(sys.argv[2])
+    elif sys.argv[1:2] == ["logbook"]:
+        logbook(sys.argv[2])
     elif sys.argv[1:] == ["swaync"]:
         swaync()
     else:

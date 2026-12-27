@@ -51,6 +51,9 @@ pub(crate) struct State {
     next_sub: u64,
     /// Bumped by each `hide_for_capture`, so only the latest one ends it.
     captures: u64,
+    /// The watch on PipeWire and Logbook. [`retire`] ends it.
+    #[cfg(target_os = "linux")]
+    pub casts: Option<bar_anchor::screencast::WatchHandle>,
 }
 
 fn should_poll_position(visible: bool, status: Option<Status>) -> bool {
@@ -170,6 +173,9 @@ pub(crate) fn retire(st: &mut State) -> ! {
         b.send(&quit);
         b.finish();
     }
+    // Waits for its threads: PipeWire's must not run on into `exit`.
+    #[cfg(target_os = "linux")]
+    drop(st.casts.take());
     eprintln!("tannoy: exiting");
     std::process::exit(0)
 }
@@ -732,6 +738,8 @@ pub fn run() -> Result<i32> {
             fetching: 0,
             next_sub: 0,
             captures: 0,
+            #[cfg(target_os = "linux")]
+            casts: None,
         }),
         cv: Condvar::new(),
         progress: Condvar::new(),

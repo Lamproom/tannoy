@@ -157,9 +157,15 @@ pub fn daemon_log() -> PathBuf {
     state_dir().join("daemon.log")
 }
 
-/// The share the daemon saw running, for the next one to take over.
+/// The share the daemon saw running under Hyprland, for the next one to take
+/// over.
 pub fn share_file() -> PathBuf {
     runtime_dir().join("share")
+}
+
+/// The same for a cast: which of PipeWire and Logbook had it.
+pub fn cast_file() -> PathBuf {
+    runtime_dir().join("cast")
 }
 
 /// Creates a directory only this user can look into.

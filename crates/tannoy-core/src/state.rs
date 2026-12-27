@@ -6,6 +6,7 @@
 use crate::config::Config;
 use crate::model::{Player, Snapshot, Status};
 use crate::mpris::{self, Props};
+use crate::screencast::{self, Seen};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Something the daemon has to do after a refresh.
@@ -67,16 +68,20 @@ pub struct Model {
     loads: HashMap<String, Load>,
     pub picked: Option<String>,
     pub dnd: bool,
-    pub sharing: bool,
+    /// Screen shares the compositor reports.
+    pub compositor: Seen,
+    /// Screen shares PipeWire carries and Logbook records.
+    pub casts: Seen,
     /// A screenshot is being taken: titles and cover hide, whatever the config.
     pub capturing: bool,
-    /// Hyprland's event socket is being read.
+    /// The compositor's screen shares are being watched.
     pub share_watch: bool,
-    /// Why screen-share detection is unavailable, or `None` when watching.
+    /// Why they are not, or `None` when they are.
     pub share_unsupported: Option<String>,
-    /// The bar should redraw with nothing new to see (see
-    /// [`crate::screencast`]).
-    nudge: bool,
+    /// PipeWire's casts are being watched.
+    pub pipewire_watch: bool,
+    /// Why they are not, or `None` when they are.
+    pub pipewire_error: Option<String>,
     /// The cover wanted, its cached copy, and the fetch that is the latest.
     art: Option<ArtKey>,
     art_path: Option<String>,
@@ -331,12 +336,35 @@ impl Model {
     }
 
     /// Whether a screen share runs, and whether the bar should redraw
-    /// without a title to find out. True when either changed.
-    pub fn set_sharing(&mut self, on: bool, nudge: bool) -> bool {
-        let before = (self.sharing, self.nudge);
-        self.sharing = on;
-        self.nudge = nudge;
-        before != (on, nudge)
+    /// without a title to find out, from every source.
+    pub fn shares(&self) -> Seen {
+        screencast::union(self.compositor, self.casts)
+    }
+
+    /// What the compositor says of screen shares. True when what is shown
+    /// changed.
+    pub fn set_compositor(&mut self, seen: Seen) -> bool {
+        let before = self.shares();
+        self.compositor = seen;
+        before != self.shares()
+    }
+
+    /// What PipeWire and Logbook say of them. True when what is shown
+    /// changed.
+    pub fn set_casts(&mut self, seen: Seen) -> bool {
+        let before = self.shares();
+        self.casts = seen;
+        before != self.shares()
+    }
+
+    /// Why PipeWire is not being watched, or `None` when it is. True when it
+    /// changed.
+    pub fn set_pipewire(&mut self, error: Option<&str>) -> bool {
+        let before = (self.pipewire_watch, self.pipewire_error.as_deref());
+        let changed = before != (error.is_none(), error);
+        self.pipewire_watch = error.is_none();
+        self.pipewire_error = error.map(String::from);
+        changed
     }
 
     /// Whether a screenshot is being taken (Lineside's `hide_for_capture`).
@@ -345,12 +373,13 @@ impl Model {
         std::mem::replace(&mut self.capturing, on) != on
     }
 
-    /// Whether Hyprland's event socket is being read. True when it changed.
+    /// Whether the compositor's shares are being watched. True when it
+    /// changed.
     pub fn set_share_watch(&mut self, on: bool) -> bool {
         std::mem::replace(&mut self.share_watch, on) != on
     }
 
-    /// Why screen-share detection is unavailable, or `None` when watching.
+    /// Why the compositor's shares are not watched, or `None` when they are.
     /// True when it changed.
     pub fn set_share_unsupported(&mut self, reason: Option<String>) -> bool {
         std::mem::replace(&mut self.share_unsupported, reason.clone()) != reason
@@ -451,6 +480,7 @@ impl Model {
         }
 
         let cfg = &self.cfg;
+        let sharing = self.shares().sharing;
         let snap = Snapshot {
             version: crate::version(),
             now,
@@ -459,12 +489,14 @@ impl Model {
             picked: self.picked.clone(),
             dnd: self.dnd,
             hidden: (self.dnd && cfg.dnd.hide)
-                || (self.sharing && cfg.dnd.screen_share)
+                || (sharing && cfg.dnd.screen_share)
                 || self.capturing,
-            sharing: self.sharing,
+            sharing,
             capturing: self.capturing,
             share_watch: self.share_watch,
             share_unsupported: self.share_unsupported.clone(),
+            pipewire_watch: self.pipewire_watch,
+            pipewire_error: self.pipewire_error.clone(),
             art: self.art_path.clone(),
             config_error: self.cfg_error.clone(),
         };
@@ -490,7 +522,7 @@ impl Model {
     pub fn tick(&mut self, now: f64) -> Option<String> {
         let art = self.art_line.as_deref();
         let mut line = crate::bar::line_with(&self.snap, &self.cfg, art, now);
-        if self.nudge && self.snap.hidden && !line.text.is_empty() {
+        if self.shares().probing && self.snap.hidden && !line.text.is_empty() {
             // A zero-width space: the bar redraws and looks the same.
             line.text.push('\u{200b}');
         }
@@ -516,6 +548,14 @@ mod tests {
 
     const CHROME: &str = "org.mpris.MediaPlayer2.chromium.instance910";
     const FAKE: &str = "org.mpris.MediaPlayer2.tannoyfake";
+    const SHARED: Seen = Seen {
+        sharing: true,
+        probing: false,
+    };
+    const PROBED: Seen = Seen {
+        sharing: true,
+        probing: true,
+    };
 
     fn chrome_props() -> Props {
         props_from_busctl(include_str!("../fixtures/chrome-player.json"))
@@ -689,8 +729,13 @@ mod tests {
         assert!(m.bar_line().contains("\"hidden\""));
 
         m.set_dnd(false);
-        m.set_sharing(true, false);
+        m.set_casts(SHARED);
         m.refresh(13.0, |_| None);
+        assert!(m.snap.hidden && m.snap.sharing);
+        // Either source hides them, whichever ends first.
+        assert!(!m.set_compositor(SHARED));
+        m.set_casts(Seen::default());
+        m.refresh(13.5, |_| None);
         assert!(m.snap.hidden && m.snap.sharing);
 
         let mut cfg = Config::default();
@@ -969,14 +1014,15 @@ mod tests {
     #[test]
     fn a_probe_redraws_the_bar_without_the_title() {
         let (mut m, _) = with_chrome();
-        assert!(m.set_sharing(true, false));
+        assert!(m.set_compositor(SHARED));
         m.refresh(11.0, |_| None);
         let hidden = m.bar_line().to_string();
-        assert!(m.set_sharing(true, true));
+        assert!(m.set_compositor(PROBED));
         let fx = m.refresh(12.0, |_| None);
         assert_eq!(bars(&fx), vec!["\u{f075a}\u{200b}"]);
         assert!(!m.bar_line().contains("StarTalk"));
-        assert!(m.set_sharing(true, false));
+        // PipeWire knows of a share: nothing to find out.
+        assert!(m.set_casts(SHARED));
         m.refresh(13.0, |_| None);
         assert_eq!(m.bar_line(), hidden);
     }

@@ -18,7 +18,7 @@ namespace = "waybar"          # the bar's layer-shell namespace, for anchoring
 [dnd]
 hide = true                   # hide title and cover while do not disturb is on
 text = ""                     # text after icon_hidden, e.g. "hidden"
-screen_share = true           # also hide them while the screen is shared (Hyprland)
+screen_share = true           # also hide them while the screen is shared or recorded
 mako_mode = "do-not-disturb"  # the mako mode that means do not disturb
 
 [art]

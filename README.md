@@ -59,8 +59,8 @@ script is what Tannoy replaces.
 - **Private on a screen share.** While do not disturb is on (swaync,
   Telegraph, dunst or mako), the bar
   shows a dim music glyph instead of the title, the cover goes away, and the
-  drawer says why. Under Hyprland a screen share does the same on its own,
-  so you don't have to remember do not disturb before you share
+  drawer says why. A screen share or a Logbook recording does the same on its
+  own, so you don't have to remember do not disturb before you share
   ([what it can't see](#screen-shares)).
 - **It opens from the icon you clicked.** The drawer springs out of the bar
   on whichever monitor you clicked, using the same anchoring code as
@@ -106,8 +106,8 @@ carries the man page, shell completions, the systemd user unit and example
 configs in `examples/`) or build from source:
 
 ```sh
-# Arch: the drawer's libraries
-sudo pacman -S --needed gtk4 gtk4-layer-shell
+# Arch: the drawer's libraries, and PipeWire's (clang reads its headers)
+sudo pacman -S --needed gtk4 gtk4-layer-shell libpipewire clang
 
 git clone https://github.com/Lamproom/tannoy
 cd tannoy
@@ -151,17 +151,23 @@ it, `pkill -f 'tannoy daemon'`, then delete `tannoy` and `tannoy-board` from
 
 ### Screen shares
 
-Hyprland says when something copies the screen, and Tannoy hides the title and
-cover while anything does. After a share ends they come back in about two
-seconds, or in up to half a minute if the shared screen was standing still:
-Hyprland calls a still share stopped, so Tannoy checks that nobody is copying
-the bar before it shows the title again. A screenshot hides them for two
-seconds too.
+Tannoy hides the title and cover while PipeWire carries your screen (a call in
+a browser, OBS, anything that asks through a portal) or
+[Logbook](https://github.com/Lamproom/logbook) records it, on any compositor.
+They come back a second or two after it ends. If PipeWire stops answering,
+`tannoy status` and `tannoy doctor` say so.
 
-It is best effort. Hyprland speaks up once the copying has started, so the
-first frames of a share can show the title, and sway and niri say nothing at
-all (do not disturb works everywhere). If a title must never be captured,
-tell Hyprland to keep the bar and the drawer out of every capture:
+Hyprland also reports the recorders and screenshot tools that copy the screen
+without PipeWire, such as wf-recorder and grim. It calls a screen that stands
+still stopped, so Tannoy checks that nobody is copying the bar before it shows
+the title again: about two seconds after the end, or up to half a minute after
+a still one. Under niri its own list of casts is read too. Other compositors
+say nothing, so there a recorder that skips PipeWire is not seen (do not
+disturb works everywhere).
+
+It is best effort: a share is only known once it has started, so its first
+frames can show the title. If a title must never be captured, tell Hyprland to
+keep the bar and the drawer out of every capture:
 
 ```lua
 hl.layer_rule({
@@ -326,7 +332,7 @@ an older waybar prints its path.
 | `tannoy toggle`, `show`, `hide` | The drawer, from the clicked icon (`--center` to center it) |
 | `tannoy bar`, `tannoy art` | The two waybar modules |
 | `tannoy status [--json]` | What is playing, on which players (no titles while they are hidden) |
-| `tannoy doctor` | Checks D-Bus, the notification daemon, that the daemon is watching for screen shares, that the daemon and drawer are this build, waybar, the art signal and the drawer |
+| `tannoy doctor` | Checks D-Bus, the notification daemon, that the daemon is watching the compositor and PipeWire for screen shares, that the daemon and drawer are this build, waybar, the art signal and the drawer |
 | `tannoy restart` | Restarts the daemon and the drawer |
 
 `man tannoy` has the details. Shell completions for bash, zsh and fish (which
@@ -351,7 +357,7 @@ namespace = "waybar"   # the bar's layer-shell namespace
 [dnd]
 hide = true            # hide title and cover while do not disturb is on
 text = ""              # text after icon_hidden, e.g. "hidden"
-screen_share = true    # also hide title and cover while the screen is shared (Hyprland)
+screen_share = true    # also hide title and cover while the screen is shared or recorded
 mako_mode = "do-not-disturb"  # the mako mode that means do not disturb
 
 [art]

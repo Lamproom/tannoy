@@ -1,6 +1,6 @@
 //! The Linux desktop around the bar: do not disturb from swaync, Telegraph,
-//! dunst or mako (from their signals), screen shares from Hyprland's event socket,
-//! and the signal that makes waybar's image module read the cover again.
+//! dunst or mako (from their signals), screen shares from PipeWire, Logbook and
+//! the compositor, and the signal that makes waybar's image module read the cover again.
 //! Tannoy reads these and changes nothing outside itself.
 
 use crate::daemon::{self, Shared};
@@ -9,8 +9,9 @@ use anyhow::{Result, anyhow};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::os::unix::net::UnixStream;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
-use tannoy_core::screencast::{self, Shares};
+use tannoy_core::screencast::{self, Casts, Seen, Shares};
 use tannoy_core::state::Model;
 use tannoy_core::{dnd, paths};
 use zbus::message::Type as MsgType;
@@ -27,15 +28,20 @@ pub fn dnd_at_start(conn: &Connection, mako_mode: &str) -> (bool, bool) {
 }
 
 /// Starts the merged session-bus watcher (MPRIS and do not disturb) and the
-/// screen share watcher.
-pub fn watch(d: &Shared, conn: &Connection, shares: Resumed, dnd_known: bool) {
+/// two screen share watchers.
+pub fn watch(d: &Shared, conn: &Connection, resumed: Resumed, dnd_known: bool) {
     keep(d, conn, "session bus", watch_bus);
     if !dnd_known {
         let (d, conn) = (d.clone(), conn.clone());
         std::thread::spawn(move || reread_dnd(&d, &conn));
     }
+    let Resumed { hyprland, casts } = resumed;
+    {
+        let d = d.clone();
+        std::thread::spawn(move || watch_casts(d, casts));
+    }
     let d = d.clone();
-    std::thread::spawn(move || watch_screencast(d, shares));
+    std::thread::spawn(move || watch_screencast(d, hyprland));
 }
 
 /// Keeps a watcher alive: if its stream ends, it starts again. If the bus
@@ -211,10 +217,14 @@ pub fn reread_dnd(d: &Shared, conn: &Connection) {
     eprintln!("tannoy: the notification daemon does not answer; do not disturb stays as it was");
 }
 
-/// The share the last daemon saw, when it was still running: which Hyprland
-/// it was under. Kept in the runtime directory, so a restart or an upgrade in
-/// the middle of a share does not show titles in it.
-pub struct Resumed(Option<String>);
+/// The shares the last daemon saw, when they were still running. Kept in the
+/// runtime directory, so a restart or an upgrade in the middle of a share does
+/// not show titles in it.
+pub struct Resumed {
+    /// Which Hyprland reported one.
+    hyprland: Option<String>,
+    casts: Casts,
+}
 
 pub fn shares_at_start(m: &mut Model) -> Resumed {
     let saved = std::fs::read_to_string(paths::share_file())
@@ -227,8 +237,20 @@ pub fn shares_at_start(m: &mut Model) -> Resumed {
             .iter()
             .any(|s| screencast::instance(s) == *i && UnixStream::connect(s).is_ok())
     });
-    m.set_sharing(alive.is_some(), false);
-    Resumed(alive)
+    m.set_compositor(Seen {
+        sharing: alive.is_some(),
+        probing: false,
+    });
+    let casts = match std::fs::read_to_string(paths::cast_file()) {
+        Ok(saved) => Casts::resume(saved.trim(), tannoy_core::now()),
+        Err(_) => Casts::default(),
+    };
+    m.set_casts(casts.seen());
+    m.set_pipewire(casts.trouble());
+    Resumed {
+        hyprland: alive,
+        casts,
+    }
 }
 
 /// Remembers (or forgets) that a share runs, for the next daemon.
@@ -240,14 +262,73 @@ fn save_share(instance: Option<&str>) {
     };
 }
 
-/// Tells the model what the shares came to: titles hide while one runs, as
-/// they do for do not disturb.
+/// The same for a cast.
+fn save_cast(saved: Option<&str>) {
+    let file = paths::cast_file();
+    let _ = match saved {
+        Some(by) => std::fs::write(file, format!("{by}\n")),
+        None => std::fs::remove_file(file),
+    };
+}
+
+/// Shares and recordings as PipeWire and Logbook have them, on any
+/// compositor. PipeWire going away is logged and shown, never taken for an
+/// idle screen; the watch connects again on its own.
+fn watch_casts(d: Shared, mut casts: Casts) {
+    let (tx, rx) = mpsc::channel();
+    // The callback only hands over and never takes the daemon's lock:
+    // `daemon::retire` holds that while it waits for the watch to end.
+    let watch = bar_anchor::screencast::watch(move |u| {
+        let _ = tx.send(u);
+    });
+    d.lock().casts = Some(watch);
+    loop {
+        let got = match casts.deadline() {
+            Some(t) => rx.recv_timeout(Duration::from_secs_f64(
+                (t - tannoy_core::now()).clamp(0.001, 60.0),
+            )),
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let (saved, trouble) = (casts.saved(), casts.trouble().map(String::from));
+        let now = tannoy_core::now();
+        let ended = matches!(got, Err(RecvTimeoutError::Disconnected));
+        match got {
+            Ok(update) => casts.apply(update, now),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => casts.lost("the PipeWire watch ended"),
+        }
+        casts.tick(now);
+        // On the way out this waits for good: `retire` has the lock, and an
+        // ended watch is no news then.
+        let mut st = d.lock();
+        match casts.trouble() {
+            Some(why) if trouble.as_deref() != Some(why) => {
+                eprintln!("tannoy: not watching PipeWire for screen shares: {why}");
+            }
+            None if trouble.is_some() => eprintln!("tannoy: watching PipeWire for screen shares"),
+            _ => {}
+        }
+        if casts.saved() != saved {
+            save_cast(casts.saved());
+        }
+        let changed = st.m.set_casts(casts.seen()) | st.m.set_pipewire(casts.trouble());
+        if changed {
+            daemon::refresh(&d, &mut st);
+        }
+        if ended {
+            return;
+        }
+    }
+}
+
+/// Tells the model what the compositor's shares came to: titles hide while
+/// one runs, as they do for do not disturb.
 fn apply_shares(d: &Shared, shares: &Shares, instance: &str) {
     let mut st = d.lock();
-    if st.m.sharing != shares.sharing() {
+    if st.m.compositor.sharing != shares.sharing() {
         save_share(shares.sharing().then_some(instance));
     }
-    if st.m.set_sharing(shares.sharing(), shares.probing()) {
+    if st.m.set_compositor(shares.seen()) {
         daemon::refresh(d, &mut st);
     }
 }
@@ -260,6 +341,15 @@ fn set_share_state(d: &Shared, watch: bool, unsupported: Option<String>) {
     }
 }
 
+/// The compositor reports no shares; what PipeWire and Logbook see still
+/// hides titles.
+fn set_unsupported(d: &Shared, reason: String) {
+    eprintln!(
+        "tannoy: the compositor does not report screen shares ({reason}); titles only hide for those PipeWire or Logbook sees"
+    );
+    set_share_state(d, false, Some(format!("unsupported: {reason}")));
+}
+
 /// Polls a compositor that answers point-in-time screencast queries (such as
 /// niri `Casts`). Returns `true` when detection is unsupported and the thread
 /// should stop, or `false` to switch back to the Hyprland event-socket loop.
@@ -267,10 +357,14 @@ fn poll_screencast(d: &Shared) -> bool {
     use bar_anchor::wm::ScreencastStatus;
     let set = |sharing: bool, watch: bool, unsupported: Option<String>| {
         let mut st = d.lock();
-        if st.m.sharing && !sharing {
+        if st.m.compositor.sharing && !sharing {
             save_share(None);
         }
-        let changed = st.m.set_sharing(sharing, false)
+        let seen = Seen {
+            sharing,
+            probing: false,
+        };
+        let changed = st.m.set_compositor(seen)
             | st.m.set_share_watch(watch)
             | st.m.set_share_unsupported(unsupported);
         if changed {
@@ -282,10 +376,8 @@ fn poll_screencast(d: &Shared) -> bool {
             Ok(ScreencastStatus::Active { .. }) => set(true, true, None),
             Ok(ScreencastStatus::Inactive) => set(false, true, None),
             Ok(ScreencastStatus::Unsupported { reason, .. }) => {
-                eprintln!(
-                    "tannoy: screen-share detection is unsupported: {reason}; titles will not auto-hide during screen shares"
-                );
-                set(false, false, Some(format!("unsupported: {reason}")));
+                set(false, false, None);
+                set_unsupported(d, reason);
                 return true;
             }
             Ok(ScreencastStatus::EventStreamOnly { .. }) => return false,
@@ -301,19 +393,15 @@ fn poll_screencast(d: &Shared) -> bool {
     }
 }
 
-/// Screen shares from the active compositor (`bar_anchor::wm::screencasting()`
+/// Screen shares as the active compositor reports them (`bar_anchor::wm::screencasting()`
 /// and Hyprland's event socket). With no Hyprland this sleeps until one starts;
 /// when one goes away it looks for the next, since the daemon outlives it. On
 /// unsupported compositors, screen-share detection is marked unsupported
 /// explicitly instead of silently reporting not sharing.
-fn watch_screencast(d: Shared, Resumed(resumed): Resumed) {
+fn watch_screencast(d: Shared, resumed: Option<String>) {
     match screencast::support() {
         screencast::Support::Unsupported(reason) => {
-            eprintln!(
-                "tannoy: screen-share detection is unsupported: {reason}; titles will not auto-hide during screen shares"
-            );
-            set_share_state(&d, false, Some(format!("unsupported: {reason}")));
-            return;
+            return set_unsupported(&d, reason);
         }
         screencast::Support::Polled => {
             if poll_screencast(&d) {
@@ -357,11 +445,7 @@ fn watch_screencast(d: Shared, Resumed(resumed): Resumed) {
         }
         match screencast::support() {
             screencast::Support::Unsupported(reason) => {
-                eprintln!(
-                    "tannoy: screen-share detection is unsupported: {reason}; titles will not auto-hide during screen shares"
-                );
-                set_share_state(&d, false, Some(format!("unsupported: {reason}")));
-                return;
+                return set_unsupported(&d, reason);
             }
             screencast::Support::Polled => {
                 if poll_screencast(&d) {
@@ -378,7 +462,7 @@ fn watch_screencast(d: Shared, Resumed(resumed): Resumed) {
         );
         if !warned_unknown {
             eprintln!(
-                "tannoy: no Hyprland event socket found; screen-share detection is unknown until Hyprland answers"
+                "tannoy: no Hyprland event socket found; until Hyprland answers, titles only hide for the screen shares PipeWire or Logbook sees"
             );
             warned_unknown = true;
         }

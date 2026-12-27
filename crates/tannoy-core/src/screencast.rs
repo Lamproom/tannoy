@@ -1,4 +1,9 @@
-//! Screen shares, from Hyprland's event socket (`.socket2.sock`).
+//! Screen shares, from two sources that hide titles together ([`union`]):
+//! [`Casts`], what PipeWire carries and Logbook records, on any compositor;
+//! and [`Shares`], what the compositor says is copied, which also sees the
+//! recorders that use neither.
+//!
+//! # Hyprland's event socket (`.socket2.sock`)
 //!
 //! Hyprland writes `screencast>>STATE,KIND` when a client's session copies
 //! its first frame, and again with state 0 when the session ends **or copies
@@ -20,6 +25,7 @@
 //! `screencastv2` adds the target's name, which for a window is its title
 //! and can change between a start and its stop, so it is not used.
 
+use bar_anchor::screencast::WatchUpdate;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -35,6 +41,36 @@ pub const PROBE: f64 = 1.2;
 pub const UNSURE: f64 = 30.0 * 60.0;
 /// The same, once a start arrives: most likely that share, which stood still.
 pub const UNSURE_AFTER_START: f64 = 120.0;
+/// How long a cast taken over from a daemon that restarted hides titles at
+/// least: PipeWire and Logbook answer one after the other, and Logbook says
+/// nothing when it has nothing to report.
+pub const SETTLE: f64 = 2.0;
+
+/// What one source of screen shares comes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Seen {
+    /// The screen is shared, or may still be: titles stay hidden.
+    pub sharing: bool,
+    /// It only may be, and a redraw of the bar would tell.
+    pub probing: bool,
+}
+
+impl Seen {
+    /// The source knows of a share, so there is nothing to find out.
+    fn sure(self) -> bool {
+        self.sharing && !self.probing
+    }
+}
+
+/// Both sources together: either one hides titles, and the bar is only asked
+/// to redraw while neither is sure. A source always ends with a probe of its
+/// own, so one the other kept quiet is made up for.
+pub fn union(compositor: Seen, casts: Seen) -> Seen {
+    Seen {
+        sharing: compositor.sharing || casts.sharing,
+        probing: (compositor.probing || casts.probing) && !compositor.sure() && !casts.sure(),
+    }
+}
 
 /// Whether screen-share detection is supported under the active compositor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +130,106 @@ enum Phase {
     Probe(f64),
 }
 
+/// The screen as PipeWire carries it and Logbook records it. Feed it every
+/// update of `bar_anchor::screencast::watch`, and call [`Casts::tick`] when
+/// [`Casts::deadline`] passes.
+///
+/// PipeWire not answering is not PipeWire saying no: a cast that ran when it
+/// went away counts until it answers again.
+///
+/// After the last cast it probes the bar once, as [`Shares`] does: while the
+/// cast ran nobody asked whether something else copies the screen too.
+#[derive(Debug, Default)]
+pub struct Casts {
+    /// PipeWire carried the screen when it was last heard.
+    pipewire: bool,
+    last: WatchUpdate,
+    phase: Phase,
+}
+
+impl Casts {
+    /// What the next daemon is told (see [`Casts::resume`]) while titles
+    /// hide.
+    pub fn saved(&self) -> Option<&'static str> {
+        self.seen()
+            .sharing
+            .then_some(if self.pipewire { "pipewire" } else { "logbook" })
+    }
+
+    /// A cast was running when the last daemon stopped. Only one that
+    /// PipeWire carried waits for PipeWire to answer.
+    pub fn resume(saved: &str, now: f64) -> Casts {
+        Casts {
+            pipewire: saved != "logbook",
+            phase: Phase::Hold(now + SETTLE),
+            ..Casts::default()
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.pipewire || self.last.logbook_active
+    }
+
+    pub fn seen(&self) -> Seen {
+        Seen {
+            sharing: self.active() || self.phase != Phase::Clear,
+            probing: !self.active() && matches!(self.phase, Phase::Probe(_)),
+        }
+    }
+
+    /// Why PipeWire is not being watched, or `None` while it is.
+    pub fn trouble(&self) -> Option<&str> {
+        match &self.last.error {
+            _ if self.last.pw_connected => None,
+            Some(why) => Some(why),
+            None => Some("PipeWire has not answered yet"),
+        }
+    }
+
+    /// When to call [`Casts::tick`].
+    pub fn deadline(&self) -> Option<f64> {
+        match self.phase {
+            Phase::Hold(t) | Phase::Probe(t) => Some(t),
+            Phase::Clear => None,
+        }
+    }
+
+    /// Something changed.
+    pub fn apply(&mut self, update: WatchUpdate, now: f64) {
+        let was = self.active();
+        if update.pw_connected {
+            self.pipewire = update.pw_active;
+        }
+        self.last = update;
+        match (self.phase, was, self.active()) {
+            (Phase::Probe(_), _, true) => self.phase = Phase::Clear,
+            (Phase::Clear, true, false) => self.phase = Phase::Probe(now + PROBE),
+            _ => {}
+        }
+    }
+
+    /// The watch itself ended, and will say nothing more.
+    pub fn lost(&mut self, why: &str) {
+        self.last.pw_connected = false;
+        self.last.error = Some(why.into());
+    }
+
+    /// Time passed.
+    pub fn tick(&mut self, now: f64) {
+        match self.phase {
+            Phase::Hold(t) if now >= t => {
+                self.phase = if self.active() {
+                    Phase::Clear
+                } else {
+                    Phase::Probe(now + PROBE)
+                };
+            }
+            Phase::Probe(t) if now >= t => self.phase = Phase::Clear,
+            _ => {}
+        }
+    }
+}
+
 /// The shares running now. Feed it every event line, and call
 /// [`Shares::tick`] when [`Shares::deadline`] passes.
 #[derive(Debug)]
@@ -136,6 +272,13 @@ impl Shares {
     /// copies it.
     pub fn probing(&self) -> bool {
         matches!(self.phase, Phase::Probe(_))
+    }
+
+    pub fn seen(&self) -> Seen {
+        Seen {
+            sharing: self.sharing(),
+            probing: self.probing(),
+        }
     }
 
     fn busy(&self) -> bool {
@@ -353,6 +496,153 @@ mod tests {
         let mut s = Shares::default();
         s.apply("screencast>>0,monitor", 1.0);
         assert!(s.sharing());
+    }
+
+    /// PipeWire answers, with or without a cast.
+    fn pipewire(active: bool) -> WatchUpdate {
+        WatchUpdate {
+            pw_connected: true,
+            pw_active: active,
+            ..WatchUpdate::default()
+        }
+    }
+
+    const QUIET: Seen = Seen {
+        sharing: false,
+        probing: false,
+    };
+    const HIDES: Seen = Seen {
+        sharing: true,
+        probing: false,
+    };
+    const PROBES: Seen = Seen {
+        sharing: true,
+        probing: true,
+    };
+
+    #[test]
+    fn a_cast_hides_until_the_probe_after_it() {
+        let recording = WatchUpdate {
+            logbook_active: true,
+            ..pipewire(false)
+        };
+        for cast in [pipewire(true), recording] {
+            let mut c = Casts::default();
+            c.apply(pipewire(false), 0.0);
+            assert_eq!((c.seen(), c.deadline()), (QUIET, None));
+            c.apply(cast.clone(), 1.0);
+            // For as long as it runs, with nothing to wake up for.
+            assert_eq!((c.seen(), c.deadline()), (HIDES, None));
+            c.apply(pipewire(false), 60.0);
+            assert_eq!((c.seen(), c.deadline()), (PROBES, Some(60.0 + PROBE)));
+            // Another one starts before the probe is over.
+            c.apply(cast, 60.5);
+            assert_eq!((c.seen(), c.deadline()), (HIDES, None));
+            c.apply(pipewire(false), 70.0);
+            c.tick(70.0 + PROBE);
+            assert_eq!((c.seen(), c.deadline()), (QUIET, None));
+        }
+    }
+
+    #[test]
+    fn losing_pipewire_ends_no_cast() {
+        let gone = |logbook_active| WatchUpdate {
+            error: Some("PipeWire went away".into()),
+            logbook_active,
+            ..WatchUpdate::default()
+        };
+        let mut c = Casts::default();
+        assert!(c.trouble().is_some(), "not healthy before it answered");
+        c.apply(pipewire(true), 0.0);
+        assert_eq!(c.trouble(), None);
+        c.apply(gone(false), 1.0);
+        assert_eq!(c.seen(), HIDES);
+        assert_eq!(c.trouble(), Some("PipeWire went away"));
+        c.apply(pipewire(false), 2.0);
+        assert_eq!((c.seen(), c.trouble()), (PROBES, None));
+        // Logbook is heard without PipeWire.
+        let mut c = Casts::default();
+        c.apply(gone(true), 0.0);
+        assert_eq!(c.seen(), HIDES);
+        c.apply(gone(false), 1.0);
+        assert_eq!(c.seen(), PROBES);
+        // The watch ended for good, with PipeWire up.
+        let mut c = Casts::default();
+        c.apply(pipewire(false), 0.0);
+        c.lost("the watch ended");
+        assert_eq!(c.trouble(), Some("the watch ended"));
+    }
+
+    #[test]
+    fn a_cast_taken_over_waits_for_both_answers() {
+        // PipeWire answers first and has nothing; Logbook is what records.
+        let mut c = Casts::resume("pipewire", 0.0);
+        c.apply(pipewire(false), 0.1);
+        assert_eq!(c.seen(), HIDES);
+        c.apply(
+            WatchUpdate {
+                logbook_active: true,
+                ..pipewire(false)
+            },
+            0.2,
+        );
+        c.tick(SETTLE);
+        assert_eq!((c.seen(), c.deadline()), (HIDES, None));
+        assert_eq!(c.saved(), Some("logbook"));
+        // It ended while no daemon ran.
+        let mut c = Casts::resume("pipewire", 0.0);
+        c.apply(pipewire(false), 0.1);
+        c.tick(SETTLE);
+        assert_eq!(c.seen(), PROBES);
+        c.tick(SETTLE + PROBE);
+        assert_eq!((c.seen(), c.saved()), (QUIET, None));
+        // PipeWire does not answer: still in doubt.
+        let mut c = Casts::resume("pipewire", 0.0);
+        c.tick(SETTLE);
+        assert_eq!((c.seen(), c.deadline()), (HIDES, None));
+        assert_eq!(c.saved(), Some("pipewire"));
+        // But what Logbook alone recorded does not wait for PipeWire.
+        let mut c = Casts::resume("logbook", 0.0);
+        assert_eq!(c.seen(), HIDES);
+        c.tick(SETTLE);
+        c.tick(SETTLE + PROBE);
+        assert_eq!(c.seen(), QUIET);
+    }
+
+    #[test]
+    fn either_source_hides_and_a_sure_one_needs_no_probe() {
+        for (compositor, casts, want) in [
+            (QUIET, QUIET, QUIET),
+            (HIDES, QUIET, HIDES),
+            (QUIET, HIDES, HIDES),
+            (PROBES, QUIET, PROBES),
+            (QUIET, PROBES, PROBES),
+            (PROBES, PROBES, PROBES),
+            (PROBES, HIDES, HIDES),
+            (HIDES, PROBES, HIDES),
+        ] {
+            assert_eq!(union(compositor, casts), want, "{compositor:?} {casts:?}");
+        }
+    }
+
+    #[test]
+    fn a_still_recorder_beside_a_cast_is_found_when_the_cast_ends() {
+        // A recorder PipeWire knows nothing of stands still under a cast, so
+        // its probe is never drawn.
+        let (mut shares, mut casts) = (Shares::default(), Casts::default());
+        casts.apply(pipewire(true), 0.0);
+        shares.apply("screencast>>1,monitor", 1.0);
+        shares.apply("screencast>>0,monitor", 1.5);
+        while let Some(t) = shares.deadline() {
+            assert_eq!(union(shares.seen(), casts.seen()), HIDES);
+            shares.tick(t);
+        }
+        // The cast's own probe is what it copies.
+        casts.apply(pipewire(false), 60.0);
+        assert_eq!(union(shares.seen(), casts.seen()), PROBES);
+        shares.apply("screencast>>1,monitor", 60.1);
+        casts.tick(60.0 + PROBE);
+        assert_eq!(union(shares.seen(), casts.seen()), HIDES);
     }
 
     #[test]

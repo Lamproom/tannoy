@@ -209,18 +209,25 @@ pub struct Snapshot {
     /// Titles are hidden: do not disturb with `dnd.hide`, a screen share
     /// with `dnd.screen_share`, or a screenshot being taken.
     pub hidden: bool,
-    /// A screen share is running (seen through Hyprland).
+    /// The screen is shared or recorded, as the compositor, PipeWire or
+    /// Logbook says.
     pub sharing: bool,
     /// A screenshot is being taken (Lineside's `hide_for_capture`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub capturing: bool,
-    /// Screen shares are being watched for: Hyprland's event socket is open.
+    /// The compositor's own report of screen shares is being watched
+    /// (Hyprland's event socket is open).
     pub share_watch: bool,
-    /// Why screen-share detection is unavailable (for example an unsupported
-    /// compositor such as sway or niri, or no Hyprland socket yet), so callers
-    /// do not silently treat the user as not sharing.
+    /// Why it is not (for example a compositor that reports none, such as
+    /// sway, or no Hyprland socket yet), so callers do not silently treat the
+    /// user as not sharing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_unsupported: Option<String>,
+    /// PipeWire answers, so the shares it carries are seen.
+    pub pipewire_watch: bool,
+    /// Why it does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipewire_error: Option<String>,
     /// The active track's cover, cached on disk.
     pub art: Option<String>,
     pub config_error: Option<String>,
