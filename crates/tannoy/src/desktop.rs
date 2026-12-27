@@ -6,10 +6,11 @@
 use crate::daemon::{self, Shared};
 use crate::dbus;
 use anyhow::{Result, anyhow};
+use bar_anchor::screencast::WatchUpdate;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::os::unix::net::UnixStream;
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 use tannoy_core::screencast::{self, Casts, Seen, Shares};
 use tannoy_core::state::Model;
@@ -30,6 +31,15 @@ pub fn dnd_at_start(conn: &Connection, mako_mode: &str) -> (bool, bool) {
 /// Starts the merged session-bus watcher (MPRIS and do not disturb) and the
 /// two screen share watchers.
 pub fn watch(d: &Shared, conn: &Connection, resumed: Resumed, dnd_known: bool) {
+    // Stored before any thread that may call `daemon::retire` starts, so
+    // there is always a handle for it to end. The callback only hands over
+    // and never takes the daemon's lock: `retire` holds that while it waits
+    // for the watch to end.
+    let (tx, rx) = mpsc::channel();
+    let watch = bar_anchor::screencast::watch(move |u| {
+        let _ = tx.send(u);
+    });
+    d.lock().casts = Some(watch);
     keep(d, conn, "session bus", watch_bus);
     if !dnd_known {
         let (d, conn) = (d.clone(), conn.clone());
@@ -38,7 +48,7 @@ pub fn watch(d: &Shared, conn: &Connection, resumed: Resumed, dnd_known: bool) {
     let Resumed { hyprland, casts } = resumed;
     {
         let d = d.clone();
-        std::thread::spawn(move || watch_casts(d, casts));
+        std::thread::spawn(move || watch_casts(d, rx, casts));
     }
     let d = d.clone();
     std::thread::spawn(move || watch_screencast(d, hyprland));
@@ -274,14 +284,7 @@ fn save_cast(saved: Option<&str>) {
 /// Shares and recordings as PipeWire and Logbook have them, on any
 /// compositor. PipeWire going away is logged and shown, never taken for an
 /// idle screen; the watch connects again on its own.
-fn watch_casts(d: Shared, mut casts: Casts) {
-    let (tx, rx) = mpsc::channel();
-    // The callback only hands over and never takes the daemon's lock:
-    // `daemon::retire` holds that while it waits for the watch to end.
-    let watch = bar_anchor::screencast::watch(move |u| {
-        let _ = tx.send(u);
-    });
-    d.lock().casts = Some(watch);
+fn watch_casts(d: Shared, rx: Receiver<WatchUpdate>, mut casts: Casts) {
     loop {
         let got = match casts.deadline() {
             Some(t) => rx.recv_timeout(Duration::from_secs_f64(
