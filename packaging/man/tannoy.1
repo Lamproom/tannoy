@@ -1,6 +1,6 @@
 .TH TANNOY 1 "2026-12-02" "tannoy" "User Commands"
 .SH NAME
-tannoy \- now playing for waybar, with cover art and a drawer
+tannoy \- now playing for Gantry and waybar, with cover art and a drawer
 .SH SYNOPSIS
 .B tannoy
 .I command
@@ -9,18 +9,18 @@ tannoy \- now playing for waybar, with cover art and a drawer
 .B tannoy
 tracks every MPRIS player on the session bus from D\-Bus signals and shows
 the one you picked, or the one that most recently started playing, in a
-waybar module with its cover.
+bar module with its cover.
 Clicking the module opens a drawer
 .RB ( tannoy\-board )
 with the cover, a scrub bar, the controls and the players.
-While do not disturb is on (swaync, dunst or mako) or the screen is shared,
+While do not disturb is on (swaync, Telegraph, dunst or mako) or the screen is shared,
 titles and covers stay off the screen.
 A share counts when PipeWire carries it or Logbook records it, on any
 compositor, and when the compositor reports it (Hyprland, niri).
 They come back about two seconds after the share ends, or up to half a minute
 after one only Hyprland reported that stood still.
 .PP
-One binary is the daemon, the waybar module and the command line.
+One binary is the daemon, the bar module and the command line.
 Commands start the daemon when it is not running, except
 .BR art ,
 .B status
@@ -91,6 +91,7 @@ in steps of 2, for a progress line drawn by waybar's CSS. With
 the text starts with the cover, for a module with
 .B \(dqicon\(dq: true
 (waybar 0.16).
+Under Gantry both are on unless the config says otherwise.
 .TP
 .B art
 The cover's path, for a waybar

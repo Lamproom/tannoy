@@ -5,7 +5,7 @@
        @import "tannoy-progress.css";
 
    To change a color, define it again after the import. */
-@define-color tannoy_progress #ebcb8b;
+@define-color tannoy_progress #88c0d0;
 @define-color tannoy_progress_paused #616e88;
 @define-color tannoy_progress_track rgba(97, 110, 136, 0.45);
 

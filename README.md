@@ -22,7 +22,7 @@
 
 <p align="center">
   <a href="https://github.com/Lamproom/tannoy/releases/latest"><img src="https://img.shields.io/github/v/release/Lamproom/tannoy?color=88c0d0&amp;label=release" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/status-early%20(0.3)-ebcb8b" alt="Early, version 0.3">
+  <img src="https://img.shields.io/badge/status-early-ebcb8b" alt="Early">
   <img src="https://img.shields.io/badge/Arch%20%2B%20Hyprland%20first-Linux%20%C2%B7%20Wayland-a3be8c" alt="Arch and Hyprland first; Linux with Wayland">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b48ead" alt="MIT license"></a>
 </p>
@@ -96,7 +96,7 @@ paru -Sy --pkgbuilds && paru -S lamproom-tannoy-bin
 tannoy doctor
 ```
 
-Tannoy is at 0.6. It runs on Linux with Wayland (Windows and macOS are
+It runs on Linux with Wayland (Windows and macOS are
 [experiments](#windows-and-macos)). Under Hyprland the drawer
 opens at the icon you clicked; under sway and niri it opens on the monitor
 you clicked, at the end of the bar that holds the module (left, center or
@@ -122,8 +122,10 @@ the new one on the next media key or player event; `tannoy restart` does it
 at once. (Coming from 0.1, stop the old daemon once with
 `pkill -f 'tannoy daemon'`.)
 
-To have the daemon start with your session instead of the first time waybar
-runs `tannoy bar` (optional), enable the user unit. For a `~/.local/bin`
+Have the daemon start with your session by enabling the user unit. Without
+it the bar starts the daemon the first time it runs `tannoy bar`, inside its
+own service if it has one, and restarting the bar then stops the daemon as
+well. For a `~/.local/bin`
 install, copy
 [`packaging/systemd/tannoy.service`](packaging/systemd/tannoy.service) to
 `~/.config/systemd/user/` and point `ExecStart` at `%h/.local/bin/tannoy`.
@@ -134,7 +136,8 @@ systemctl --user enable --now tannoy.service
 
 systemd restarts it after a crash, an upgrade or `tannoy restart`. If the
 bar or a command starts a daemon first, the unit's own start finds it
-running and stops without an error: either way one daemon runs.
+running and stops without an error: either way one daemon runs. With the
+packaged unit enabled, the bar and the commands ask systemd for it.
 
 The drawer's output row reads the default device with `wpctl` (PipeWire).
 Do not disturb comes from whichever notification daemon runs:
@@ -161,18 +164,19 @@ Hyprland also reports the recorders and screenshot tools that copy the screen
 without PipeWire, such as wf-recorder and grim. It calls a screen that stands
 still stopped, so Tannoy checks that nobody is copying the bar before it shows
 the title again: about two seconds after the end, or up to half a minute after
-a still one. Under niri its own list of casts is read too. Other compositors
+a still one. niri lists its casts, those recorders among them, and says when
+each starts and ends. Other compositors
 say nothing, so there a recorder that skips PipeWire is not seen (do not
 disturb works everywhere).
 
 It is best effort: a share is only known once it has started, so its first
 frames can show the title. If a title must never be captured, tell Hyprland to
-keep the bar and the drawer out of every capture:
+keep the bar (Gantry or waybar) and the drawer out of every capture:
 
 ```lua
 hl.layer_rule({
   name            = "bar-private",
-  match           = { namespace = "^(waybar|tannoy)$" },
+  match           = { namespace = "^(gantry|waybar|tannoy)$" },
   no_screen_share = true,
 })
 ```
@@ -187,6 +191,16 @@ Do not disturb and screen shares are not seen, so titles always show.
 [docs/design.md](docs/design.md#platforms) has the details.
 
 ## Put it in your bar
+
+### Gantry
+
+[Gantry](https://github.com/Lamproom/gantry) has a Tannoy lamp and shows it
+once `tannoy` is installed: the equalizer, the cover, the title and the
+progress line. Tannoy turns `bar.cover` and `bar.progress` on for it by
+itself. Click it for the drawer, right-click for the next track, middle-click
+to pause, scroll to seek. The rest of this section is for waybar.
+
+### waybar
 
 Two modules in a group, so they share a pill: the cover and the text.
 
@@ -230,7 +244,7 @@ The text module's class is `playing`, `paused`, `hidden` (do not disturb) or
 `stopped`, and its text is empty when nothing plays, which hides it:
 
 ```css
-#custom-tannoy.playing { color: #ebcb8b; }
+#custom-tannoy.playing { color: #88c0d0; }
 #custom-tannoy.paused,
 #custom-tannoy.hidden { color: #616e88; }
 ```
@@ -259,7 +273,7 @@ hl.bind("XF86AudioPrev", hl.dsp.exec_cmd("~/.local/bin/tannoy previous"))
 ### A progress line
 
 A 2px line along the bottom of the text module can show how far the track is.
-It is off until you turn it on in `~/.config/tannoy/config.toml`:
+Under waybar it is off until you turn it on in `~/.config/tannoy/config.toml`:
 
 ```toml
 [bar]
@@ -330,9 +344,9 @@ an older waybar prints its path.
 | `tannoy seek +5`, `seek -15`, `seek 90` | Relative with a sign, else to that second |
 | `tannoy pick spotify`, `pick auto` | Pick by name, key or prefix; `auto` follows whichever started playing last |
 | `tannoy toggle`, `show`, `hide` | The drawer, from the clicked icon (`--center` to center it) |
-| `tannoy bar`, `tannoy art` | The two waybar modules |
+| `tannoy bar`, `tannoy art` | The bar module, and the cover for a waybar `image` module |
 | `tannoy status [--json]` | What is playing, on which players (no titles while they are hidden) |
-| `tannoy doctor` | Checks D-Bus, the notification daemon, that the daemon is watching the compositor and PipeWire for screen shares, that the daemon and drawer are this build, waybar, the art signal and the drawer |
+| `tannoy doctor` | Checks D-Bus, the notification daemon, that the daemon is watching the compositor and PipeWire for screen shares, that the daemon and drawer are this build, the bar (Gantry or waybar), the art signal and the drawer |
 | `tannoy restart` | Restarts the daemon and the drawer |
 
 `man tannoy` has the details. Shell completions for bash, zsh and fish (which
@@ -350,8 +364,8 @@ separator = " · "
 icon_playing = ""      # a glyph before the text while playing, e.g. ""
 icon_paused = ""       # and while paused
 icon_hidden = "\U000F075A"  # what do not disturb leaves in the bar (md-music)
-progress = false       # a progress line under the title, see "Put it in your bar"
-cover = false          # the cover in the text module itself, see "One module"
+# progress = false     # a progress line under the title; unset, it is on under Gantry
+# cover = false        # the cover in the text itself, see "One module"; unset, on under Gantry
 namespace = "waybar"   # the bar's layer-shell namespace
 
 [dnd]
@@ -378,7 +392,7 @@ skip = 15              # seconds the podcast buttons jump
 skips = "auto"         # "auto" (podcasts), "always" or "never"
 
 [output]
-command = "~/.config/waybar/scripts/audio-switch.sh output"   # "" hides the button
+command = "points pick"   # what the Change button runs; "" hides the button
 
 [theme]
 # font = "JetBrains Mono"   # the drawer's font; colors are in style.css
@@ -386,7 +400,8 @@ command = "~/.config/waybar/scripts/audio-switch.sh output"   # "" hides the but
 
 A typo in the config leaves the last good one in use (the defaults, when there
 was none) and the drawer says what is wrong at the top. The default
-`output.command` is a script of mine: without it the button does not show. `~/.config/bar-anchor/style.css` restyles every drawer in the suite and
+`output.command` opens [Points](https://github.com/Lamproom/points) on its
+devices; without Points installed the button does not show. `~/.config/bar-anchor/style.css` restyles every drawer in the suite and
 `~/.config/tannoy/style.css` this one, and an edit to either shows at once;
 redefining one of bar-anchor's `@define-color ba_*` tokens there (`ba_accent`,
 `ba_go`, `ba_panel`, ...) recolors everything that uses it.
@@ -395,19 +410,20 @@ own widgets.
 
 ## Siblings
 
-Tannoy is the fourth of a family, each one module in the bar you already
-have: [Switchyard](https://github.com/Lamproom/switchyard) (builds and
+Tannoy is one lamp of the [Lamproom](https://github.com/Lamproom) suite. A few
+of the others: [Gantry](https://github.com/Lamproom/gantry) (the bar they sit
+in), [Switchyard](https://github.com/Lamproom/switchyard) (builds and
 launches), [Roundhouse](https://github.com/Lamproom/roundhouse) (the
-machine) and Signal Box (credentials). They share `bar-anchor`, so every
+machine), [Telegraph](https://github.com/Lamproom/telegraph) (notifications)
+and [Points](https://github.com/Lamproom/points) (sound devices). They share `bar-anchor`, so every
 drawer opens from its own icon with the same motion, and the same `Anchor`
 JSON, so one could hand another a click. None of them needs the others.
 
 ## Cost
 
 The daemon holds one D-Bus connection and sleeps until a player, the
-notification daemon, the compositor, PipeWire or Logbook sends a signal (niri
-is asked for its casts every 2 seconds). It starts no processes to sample
-anything. Cover downloads run on a helper thread with a timeout and never hold
+notification daemon, the compositor, PipeWire or Logbook sends a signal. It
+starts no processes to sample anything. Cover downloads run on a helper thread with a timeout and never hold
 up the bar. With the drawer open it adds one `Position` read a second.
 `bar.progress` adds a bar redraw for every 2% of a playing track (about every
 4 seconds in a 3 minute song, never more than one a second) and none while

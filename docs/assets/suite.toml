@@ -26,7 +26,7 @@ retired = [
 platforms = ["linux", "windows", "macos"]
 planned = []
 # Its stow package in dot-files, or "" when it needs none.
-stow = ""
+stow = "tannoy"
 # Its package in Lamproom/pkgbuilds.
 package = "lamproom-tannoy-bin"
 # Run once after the package is installed and its stow package is linked.

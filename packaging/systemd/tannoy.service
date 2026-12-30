@@ -1,5 +1,6 @@
-# Optional: starts the Tannoy daemon with the graphical session. Without it,
-# `tannoy bar` starts the daemon the first time waybar runs it.
+# Starts the Tannoy daemon with the graphical session. Without it, `tannoy bar`
+# starts the daemon the first time the bar runs it, inside the bar's own
+# service if it has one: restarting that service then stops the daemon too.
 #
 #   systemctl --user enable --now tannoy.service
 #
@@ -8,7 +9,7 @@
 # ExecStart=%h/.local/bin/tannoy daemon.
 
 [Unit]
-Description=Tannoy: now playing for waybar
+Description=Tannoy: now playing for your bar
 Documentation=https://github.com/Lamproom/tannoy
 PartOf=graphical-session.target
 After=graphical-session.target
