@@ -542,16 +542,19 @@ fn control(d: &Shared, req: Request) -> Result<()> {
 }
 
 /// Hides titles and cover for `ms` milliseconds; a second call while one
-/// runs can make it longer, never shorter.
-fn hide_for_capture(d: &Shared, ms: u64) {
+/// runs can make it longer, never shorter. Says whether a player was there to
+/// hide.
+fn hide_for_capture(d: &Shared, ms: u64) -> bool {
     let wait = Duration::from_millis(ms);
-    {
+    let shown = {
         let mut st = d.lock();
+        let shown = !st.m.snap.players.is_empty();
         st.capture_until = st.capture_until.max(Some(Instant::now() + wait));
         if st.m.set_capturing(true) {
             refresh(d, &mut st);
         }
-    }
+        shown
+    };
     let d = d.clone();
     std::thread::spawn(move || {
         std::thread::sleep(wait);
@@ -561,6 +564,7 @@ fn hide_for_capture(d: &Shared, ms: u64) {
             refresh(&d, &mut st);
         }
     });
+    shown
 }
 
 /// Adds a subscriber and sends it where things stand. `None` when it is gone
@@ -691,8 +695,11 @@ fn handle(d: Shared, auth: &Auth, stream: Stream) {
                 Reply::ok()
             }
             Request::HideForCapture { ms } => {
-                hide_for_capture(&d, ms.min(tannoy_core::protocol::MAX_CAPTURE_MS));
-                Reply::ok()
+                let ms = ms.min(tannoy_core::protocol::MAX_CAPTURE_MS);
+                Reply {
+                    hidden: Some(hide_for_capture(&d, ms)),
+                    ..Reply::ok()
+                }
             }
             Request::BoardVisible { visible } => {
                 let mut st = d.lock();
