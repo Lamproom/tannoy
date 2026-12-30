@@ -348,6 +348,20 @@ expect "the next daemon hides it from the start" "$hidden2"
 niri off
 expect "and the end of it shows the track" "$shown2"
 kill "$bar2_pid"
+# Gantry's bar, alone, has the progress and the cover without a config.
+"$python" -c 'import socket, sys, time
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+s.sendall(b"{\"cmd\":\"subscribe\",\"kind\":\"bar\",\"host\":\"gantry\"}\n")
+end = time.time() + 2
+while time.time() < end:
+    s.settimeout(max(0.01, end - time.time()))
+    try:
+        sys.stdout.write(s.recv(65536).decode())
+    except TimeoutError:
+        break' "$TANNOY_RUNTIME_DIR/tannoy.sock" > "$root/gantry.out"
+expect "a bar in Gantry gets the progress and the cover" \
+  'tail -1 "$root/gantry.out" | jq -e "(.class | index(\"progress\")) and (.text | contains(\"icon\"))"'
 daemon_pid | xargs -r kill
 export TANNOY_RUNTIME_DIR=$main_run XDG_RUNTIME_DIR=$main_xdg
 unset NIRI_SOCKET

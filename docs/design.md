@@ -237,7 +237,7 @@ stops it. When the packaged `tannoy.service` is enabled
 that instead; an isolated or self-built `tannoy` never does.
 
 Run by Gantry (an ancestor process named `gantry...`), it subscribes with
-`"host":"gantry"`. While such a bar is connected, `bar.cover` and
+`"host":"gantry"`. While every connected bar is such a one, `bar.cover` and
 `bar.progress` count as on unless the config sets them: Gantry's lamp draws
 both, and waybar needs its own config for either.
 
