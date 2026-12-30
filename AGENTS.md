@@ -31,12 +31,12 @@ for whatever you change.
 
 `cargo build --workspace --locked`, `cargo test --workspace --locked`,
 `cargo clippy --workspace --all-targets -- -D warnings` and `tools/e2e.sh`
-(the real daemon, bar and CLI against fake players on a private bus; CI
-runs it too). CI also runs `cargo deny check` (`deny.toml`: advisories,
+(the real daemon, bar and CLI against fake players on a private bus).
+Run `cargo deny check` too (`deny.toml`: advisories,
 licenses, bans, sources); an ignored advisory needs a reason there. The drawer needs
-gtk4-layer-shell; CI gets it from bar-anchor's `gtk4-layer-shell` action, and
-releases go through bar-anchor's shared release workflow
-(`.github/workflows/release.yml` calls it after the tests and `tools/e2e.sh`).
+gtk4-layer-shell; there is no GitHub Actions CI, and releases
+are built and published from this desk by `lamproom-release` (bar-anchor's
+`tools/release.sh`).
 A release is a `build: X.Y.Z` commit (the workspace version and the lock)
 with its notes in `docs/releases/X.Y.Z.md`, written for users, then the tag
 `vX.Y.Z`; the release fails without the notes.
@@ -126,11 +126,11 @@ here are frozen: keep them compiling, add nothing to them.
 ## The installed copy
 
 This desk runs the released package, `lamproom-tannoy-bin` from
-[Lamproom/pkgbuilds](https://github.com/Lamproom/pkgbuilds), in `/usr/bin`. After a
-release is published:
+[Lamproom/pkgbuilds](https://github.com/Lamproom/pkgbuilds), in `/usr/bin`.
+`lamproom-release` (`~/Sites/bar-anchor/tools/release.sh`) updates the package
+and installs it here. By hand:
 
 ```sh
-gh workflow run update.yml -R Lamproom/pkgbuilds   # or wait up to two hours
 paru -Sy --pkgbuilds && paru -S lamproom-tannoy-bin
 ```
 
