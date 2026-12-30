@@ -610,7 +610,8 @@ request. Shapes follow Roundhouse's and Switchyard's.
 `hide_for_capture` is Lineside's clean capture: titles and cover hide (the
 bar, `tannoy art` and the drawer, as for do not disturb, whatever `dnd.hide`
 says) for `ms` milliseconds (400 when left out, at most 2000), then come
-back. The reply comes once the hidden bar line has gone to the bar; a second
+back. The reply comes once the hidden bar line has gone to the bar, with `hidden`
+false when there was no player; a second
 call while one runs can only make it longer. The snapshot's `capturing` is true meanwhile.
 
 `toggle` and `show` may carry `session` (`wayland_display`, `hyprland`,

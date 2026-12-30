@@ -156,6 +156,10 @@ pub struct Reply {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub art: Option<String>,
+    /// In a `hide_for_capture` reply: whether anything was on screen to hide.
+    /// Lineside waits for the screen to change only when it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
     /// In a `ping` reply: the daemon's binary was replaced by an upgrade, so
     /// it is running old code and should be restarted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
