@@ -132,11 +132,14 @@ def niri(path):
                 streams.clear()
             continue
         state["on"] = cmd == "on"
-        for c in streams:
-            if state["on"]:
-                send(c, {"CastStartedOrChanged": {"cast": casts()[0]}})
-            else:
-                send(c, {"CastStopped": {"stream_id": 1}})
+        for c in list(streams):
+            try:
+                if state["on"]:
+                    send(c, {"CastStartedOrChanged": {"cast": casts()[0]}})
+                else:
+                    send(c, {"CastStopped": {"stream_id": 1}})
+            except OSError:  # a daemon that was restarted
+                streams.remove(c)
     os.remove(path)
 
 

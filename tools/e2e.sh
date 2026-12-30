@@ -323,7 +323,8 @@ expect "a player plays before niri answers" "$shown"
 main_run=$TANNOY_RUNTIME_DIR
 main_xdg=$XDG_RUNTIME_DIR
 mkdir -m 700 "$root/xdg2" # no Hyprland or Logbook there
-export TANNOY_RUNTIME_DIR=$root/run2 XDG_RUNTIME_DIR=$root/xdg2 NIRI_SOCKET=$root/niri.sock
+main_state=$TANNOY_STATE_DIR
+export TANNOY_STATE_DIR=$root/state2 TANNOY_RUNTIME_DIR=$root/run2 XDG_RUNTIME_DIR=$root/xdg2 NIRI_SOCKET=$root/niri.sock
 "$tannoy" bar > "$root/bar2.out" 2>&1 &
 bar2_pid=$!
 pids+=($bar2_pid)
@@ -331,6 +332,8 @@ shown2='tail -1 "$root/bar2.out" | grep -q "SECRET SONG"'
 hidden2='tail -1 "$root/bar2.out" | jq -e ".class == [\"hidden\"]"'
 WAIT=100 expect "a niri that is silent at the start is noticed" \
   'status | jq -e ".share_watch == false and (.share_unsupported | test(\"niri\"))"'
+# Two players play, and a new daemon cannot know which started last.
+run pick cast
 sleep 3
 niri answer
 WAIT=150 expect "and is watched once it answers" 'status | jq -e .share_watch'
@@ -363,7 +366,7 @@ while time.time() < end:
 expect "a bar in Gantry gets the progress and the cover" \
   'tail -1 "$root/gantry.out" | jq -e "(.class | index(\"progress\")) and (.text | contains(\"icon\"))"'
 daemon_pid | xargs -r kill
-export TANNOY_RUNTIME_DIR=$main_run XDG_RUNTIME_DIR=$main_xdg
+export TANNOY_STATE_DIR=$main_state TANNOY_RUNTIME_DIR=$main_run XDG_RUNTIME_DIR=$main_xdg
 unset NIRI_SOCKET
 kill "$cast_pid"
 
