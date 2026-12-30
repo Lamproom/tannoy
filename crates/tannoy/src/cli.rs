@@ -193,6 +193,10 @@ fn start_daemon() -> Result<()> {
     let exe = paths::exe().ok_or_else(|| anyhow!("cannot find the tannoy binary"))?;
     let log = paths::daemon_log();
     std::fs::create_dir_all(paths::state_dir())?;
+    #[cfg(target_os = "linux")]
+    if start_unit(&exe) {
+        return Ok(());
+    }
     let spawn = || -> Result<std::process::Child> {
         let out = paths::open_log(&log)?;
         let mut cmd = std::process::Command::new(&exe);
@@ -218,7 +222,41 @@ fn start_daemon() -> Result<()> {
     Err(anyhow!("the daemon did not start; see {}", log.display()))
 }
 
-/// Its own session, so restarting the bar does not take the daemon with it.
+/// Has systemd start the daemon when the user enabled its unit. Started here
+/// instead, it would belong to whatever runs the bar: `setsid` does not leave
+/// a service's cgroup, so restarting Gantry's or waybar's service would stop
+/// it. False when there is no such unit or it did not come up.
+#[cfg(target_os = "linux")]
+fn start_unit(exe: &std::path::Path) -> bool {
+    const UNIT: &str = "tannoy.service";
+    let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty());
+    let config = var("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| paths::home().join(".config"));
+    let wants = config.join("systemd/user/graphical-session.target.wants");
+    // The unit runs the packaged binary, on the real sockets.
+    if var("TANNOY_RUNTIME_DIR").is_some()
+        || exe != std::path::Path::new("/usr/bin/tannoy")
+        || wants.join(UNIT).symlink_metadata().is_err()
+    {
+        return false;
+    }
+    let started = std::process::Command::new("systemctl")
+        .args(["--user", "start", UNIT])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    started
+        && (0..40).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            daemon_answers()
+        })
+}
+
+/// Its own session, so what ends the bar's (a closed terminal) does not end
+/// the daemon.
 #[cfg(unix)]
 fn detach(cmd: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;
@@ -252,9 +290,15 @@ fn open(_toggle: bool, _args: &[String]) -> Result<i32> {
 fn open(toggle: bool, args: &[String]) -> Result<i32> {
     let (cfg, _) = Config::load();
     // Ask the compositor first: the cursor is still on the icon.
-    let hint = tannoy_core::waybar::load_layout()
-        .unwrap_or_default()
-        .hint();
+    // A waybar config left behind says nothing about Gantry, whose own
+    // `bar_anchor::anchor` reads.
+    let hint = if bar_anchor::gantry::running() {
+        bar_anchor::BarHint::default()
+    } else {
+        tannoy_core::waybar::load_layout()
+            .unwrap_or_default()
+            .hint()
+    };
     let anchor = bar_anchor::anchor(&cfg.bar.namespace, hint, flag(args, "--center"));
     let session = tannoy_core::protocol::Session::current();
     ensure_daemon()?;
@@ -277,7 +321,20 @@ fn reexec_bar() {
     }
 }
 
+/// Gantry, when it runs this bar module.
+fn bar_host() -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    if tannoy_core::proc::ancestors(std::path::Path::new("/proc"), std::process::id())
+        .iter()
+        .any(|n| n.starts_with("gantry"))
+    {
+        return Some("gantry");
+    }
+    None
+}
+
 fn bar() -> Result<i32> {
+    let host = bar_host();
     let offline = serde_json::to_string(&tannoy_core::bar::offline())?;
     let mut out = std::io::stdout().lock();
     let mut last = String::new();
@@ -291,7 +348,7 @@ fn bar() -> Result<i32> {
         if paths::exe_replaced() {
             reexec_bar();
         }
-        match tannoy_core::protocol::subscribe_raw(SubKind::Bar) {
+        match tannoy_core::protocol::subscribe_raw(SubKind::Bar, host) {
             Ok(lines) => {
                 for line in lines {
                     let Ok(line) = line else { break };
@@ -643,7 +700,28 @@ fn share_check(
     }
 }
 
-/// Screen shares, the compositor and waybar. True when a check failed.
+/// Whether Gantry runs the bar module, given every `tannoy` process.
+#[cfg(target_os = "linux")]
+fn gantry_check(pids: impl Iterator<Item = i32>) -> (bool, &'static str) {
+    let proc = std::path::Path::new("/proc");
+    let mut bars = pids.filter(|pid| {
+        std::fs::read(proc.join(pid.to_string()).join("cmdline"))
+            .is_ok_and(|c| c.split(|b| *b == 0).nth(1) == Some(b"bar"))
+            && tannoy_core::proc::ancestors(proc, *pid as u32)
+                .iter()
+                .any(|n| n.starts_with("gantry"))
+    });
+    if bars.next().is_some() {
+        (true, "running, with `tannoy bar` under it")
+    } else {
+        (
+            false,
+            "running, but not `tannoy bar`; `gantry doctor` says which lamps it has",
+        )
+    }
+}
+
+/// Screen shares, the compositor and the bar. True when a check failed.
 #[cfg(target_os = "linux")]
 fn desktop_checks(cfg: &Config, snap: Option<&Snapshot>) -> bool {
     let (ok, text) = share_check(
@@ -659,6 +737,9 @@ fn desktop_checks(cfg: &Config, snap: Option<&Snapshot>) -> bool {
     );
     check(ok, "pipewire", &text);
     failed |= ok == Some(false);
+    let uid = unsafe { libc::getuid() };
+    let running = |name: &str| tannoy_core::proc::find(std::path::Path::new("/proc"), name, uid);
+    let gantry = bar_anchor::gantry::running();
     match bar_anchor::compositor() {
         Some("Hyprland") => check(
             Some(true),
@@ -668,9 +749,13 @@ fn desktop_checks(cfg: &Config, snap: Option<&Snapshot>) -> bool {
         Some(wm) => check(
             Some(true),
             "compositor",
-            &format!(
-                "{wm}: the drawer opens on the clicked bar, where waybar's config puts the module"
-            ),
+            &if gantry {
+                format!("{wm}: the drawer opens from the clicked lamp")
+            } else {
+                format!(
+                    "{wm}: the drawer opens on the clicked bar, where waybar's config puts the module"
+                )
+            },
         ),
         None => check(
             None,
@@ -678,11 +763,25 @@ fn desktop_checks(cfg: &Config, snap: Option<&Snapshot>) -> bool {
             "not Hyprland, sway or niri; the drawer opens centered",
         ),
     }
+    if gantry {
+        let (ok, text) = gantry_check(running("tannoy").iter().map(|(pid, _)| *pid));
+        check(Some(ok), "gantry", text);
+        failed |= !ok;
+    }
+    let waybars = running("waybar");
     match tannoy_core::waybar::config_path() {
+        // One left behind says nothing about the bar in use.
+        Some(p) if waybars.is_empty() => check(
+            None,
+            "waybar config",
+            &format!("{}: waybar is not running", paths::tilde(&p)),
+        ),
+        None if gantry => {}
         Some(p) => {
             let text = std::fs::read_to_string(&p).unwrap_or_default();
             let has_bar = text.contains("tannoy bar");
             let has_art = text.contains("tannoy art");
+            failed |= !has_bar;
             check(
                 Some(has_bar),
                 "waybar config",
@@ -696,7 +795,7 @@ fn desktop_checks(cfg: &Config, snap: Option<&Snapshot>) -> bool {
                     },
                     if has_art {
                         "has `tannoy art`"
-                    } else if cfg.bar.cover {
+                    } else if cfg.bar.cover() {
                         "the cover comes with it (bar.cover)"
                     } else {
                         "no image module runs `tannoy art`"
@@ -708,12 +807,12 @@ fn desktop_checks(cfg: &Config, snap: Option<&Snapshot>) -> bool {
     }
     if cfg.art.enabled && cfg.art.signal > 0 {
         let sig = libc::SIGRTMIN() + cfg.art.signal as i32;
-        let uid = unsafe { libc::getuid() };
-        let bars = tannoy_core::proc::find(std::path::Path::new("/proc"), "waybar", uid);
+        let bars = waybars;
         let catching = bars
             .iter()
             .filter(|(_, s)| tannoy_core::proc::catches(s, sig))
             .count();
+        failed |= catching < bars.len();
         check(
             (!bars.is_empty()).then_some(catching == bars.len()),
             "art signal",

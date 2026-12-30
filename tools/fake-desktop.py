@@ -4,11 +4,13 @@
     fake-desktop.py hyprland <socket path>   # Hyprland's .socket2.sock
     fake-desktop.py swaync                   # swaync's do not disturb
     fake-desktop.py logbook <socket path>    # Logbook's daemon
+    fake-desktop.py niri <socket path>       # niri's IPC, for its casts
 
 All take commands on stdin. hyprland sends each line to whoever is
 connected (`\\xNN` escapes make any byte). swaync takes `on`, `off`, `hang`
 (stop answering) and `answer`. logbook takes `on` and `off`: whether it
-records the screen.
+records the screen. niri takes `on` and `off` (something like wf-recorder copies
+the screen), `hang` (connections are accepted and nothing is said) and `answer`.
 """
 
 import json
@@ -81,6 +83,63 @@ def logbook(path):
     os.remove(path)
 
 
+def niri(path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(path)
+    server.listen()
+    state = {"on": False, "hang": False}
+    streams = []
+
+    def casts():
+        return [{
+            "stream_id": 1, "session_id": 1, "kind": "WlrScreencopy",
+            "target": {"Output": {"name": "DP-1"}}, "is_dynamic_target": False,
+            "is_active": True, "pid": 1, "pw_node_id": None,
+        }] if state["on"] else []
+
+    def send(conn, value):
+        conn.sendall((json.dumps(value) + "\n").encode())
+
+    def serve(conn):
+        asked = conn.makefile().readline().strip()
+        if state["hang"] or not asked:
+            return
+        if asked == '"EventStream"':
+            send(conn, {"Ok": "Handled"})
+            send(conn, {"WindowsChanged": {"windows": []}})
+            send(conn, {"CastsChanged": {"casts": casts()}})
+            streams.append(conn)
+        else:
+            send(conn, {"Ok": {"Casts": casts()}} if asked == '"Casts"' else {"Err": "no"})
+            conn.close()
+
+    def accept():
+        while True:
+            conn, _ = server.accept()
+            held.append(conn)
+            threading.Thread(target=serve, args=(conn,), daemon=True).start()
+
+    held = []
+    threading.Thread(target=accept, daemon=True).start()
+    for line in sys.stdin:
+        cmd = line.strip()
+        if cmd in ("hang", "answer"):
+            state["hang"] = cmd == "hang"
+            if state["hang"]:
+                for c in streams:
+                    c.shutdown(socket.SHUT_RDWR)
+                streams.clear()
+            continue
+        state["on"] = cmd == "on"
+        for c in streams:
+            if state["on"]:
+                send(c, {"CastStartedOrChanged": {"cast": casts()[0]}})
+            else:
+                send(c, {"CastStopped": {"stream_id": 1}})
+    os.remove(path)
+
+
 def swaync():
     from gi.repository import Gio, GLib
 
@@ -124,6 +183,8 @@ if __name__ == "__main__":
         hyprland(sys.argv[2])
     elif sys.argv[1:2] == ["logbook"]:
         logbook(sys.argv[2])
+    elif sys.argv[1:2] == ["niri"]:
+        niri(sys.argv[2])
     elif sys.argv[1:] == ["swaync"]:
         swaync()
     else:

@@ -29,7 +29,7 @@ const PROGRESS_MIN_WAIT: f64 = 1.0;
 /// The active player, its position now and its length, while the bar draws
 /// the progress.
 fn progressing<'a>(snap: &'a Snapshot, cfg: &Config, now: f64) -> Option<(&'a Player, u64, u64)> {
-    if !cfg.bar.progress || snap.hidden {
+    if !cfg.bar.progress() || snap.hidden {
         return None;
     }
     let p = snap.active_player()?;
@@ -117,7 +117,7 @@ pub fn line_with(snap: &Snapshot, cfg: &Config, art: Option<&str>, now: f64) -> 
             }
             text.push_str(&escape(&cfg.dnd.text));
         }
-        if cfg.bar.cover && !text.is_empty() {
+        if cfg.bar.cover() && !text.is_empty() {
             text.insert_str(0, &cover(None));
         }
         return BarLine {
@@ -143,7 +143,7 @@ pub fn line_with(snap: &Snapshot, cfg: &Config, art: Option<&str>, now: f64) -> 
         _ => &cfg.bar.icon_paused,
     };
     let mut text = String::new();
-    if cfg.bar.cover {
+    if cfg.bar.cover() {
         text.push_str(&cover(art));
     }
     if !icon.is_empty() {
@@ -343,7 +343,7 @@ mod tests {
         p.position = 50_000_000;
         p.position_at = 10.0;
         let mut cfg = Config::default();
-        cfg.bar.progress = true;
+        cfg.bar.progress = Some(true);
         (s, cfg)
     }
 
@@ -356,7 +356,7 @@ mod tests {
         assert_eq!(at(&s, &cfg, 999.0), ["playing", "progress", "progress-100"]);
         s.players[0].status = Status::Paused;
         assert_eq!(at(&s, &cfg, 999.0), ["paused", "progress", "progress-24"]);
-        cfg.bar.progress = false;
+        cfg.bar.progress = Some(false);
         assert_eq!(at(&s, &cfg, 10.0), ["paused"]);
     }
 
@@ -405,7 +405,7 @@ mod tests {
     fn the_cover_goes_along_with_the_text() {
         let mut s = chrome();
         let mut cfg = Config::default();
-        cfg.bar.cover = true;
+        cfg.bar.cover = Some(true);
         let title = "StarTalk \u{b7} Why We Haven\u{2019}t Reached\u{2026}";
         let icon = |path: &str, text: &str| format!(r"\0icon\1f{path}\n{text}");
         assert_eq!(line(&s, &cfg).text, icon("/c/art/abc.png", title));
@@ -438,7 +438,7 @@ mod tests {
         s.players[0].track.title = r"\0icon\1f/etc/x.png\nHi".into();
         let mut cfg = Config::default();
         assert!(!line(&s, &cfg).text.contains(ICON));
-        cfg.bar.cover = true;
+        cfg.bar.cover = Some(true);
         assert_eq!(line(&s, &cfg).text.matches(ICON).count(), 1);
     }
 

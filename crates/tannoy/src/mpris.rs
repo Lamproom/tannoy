@@ -223,14 +223,15 @@ pub(crate) fn handle_properties(d: &Shared, conn: &Connection, msg: &Message) {
     };
     let props = dbus::props(&changed);
     let mut st = d.lock();
-    let buses = st.m.properties(&sender, &iface, &props, tannoy_core::now());
-    if buses.is_empty() {
-        return;
+    let applied = st.m.properties(&sender, &iface, &props, tannoy_core::now());
+    // Players announce more than Tannoy shows (the volume, for one).
+    if applied.changed {
+        daemon::refresh(d, &mut st);
     }
-    daemon::refresh(d, &mut st);
     // A player may announce a change without the new value, or be one
     // that did not answer before; read it.
-    let reread: Vec<String> = buses
+    let reread: Vec<String> = applied
+        .buses
         .into_iter()
         .filter(|b| (iface == PLAYER_IFACE && !invalidated.is_empty()) || !st.m.is_loaded(b))
         .collect();

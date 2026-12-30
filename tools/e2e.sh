@@ -13,7 +13,7 @@ if [[ -z ${TANNOY_E2E_INNER:-} ]]; then
   bin=$(realpath "${1:-target/debug/tannoy}")
   [[ -x $bin ]] || { echo "e2e: no tannoy at $bin (cargo build first)" >&2; exit 1; }
   # A private bus, and nothing from the desktop this may run on.
-  exec env -u HYPRLAND_INSTANCE_SIGNATURE -u WAYLAND_DISPLAY \
+  exec env -u HYPRLAND_INSTANCE_SIGNATURE -u WAYLAND_DISPLAY -u NIRI_SOCKET -u SWAYSOCK \
     -u PIPEWIRE_RUNTIME_DIR -u PIPEWIRE_REMOTE -u LOGBOOK_RUNTIME_DIR \
     TANNOY_E2E_INNER=1 TANNOY_BIN="$bin" \
     dbus-run-session -- "$0"
@@ -33,10 +33,20 @@ mkdir -p "$TANNOY_CONFIG_DIR" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 printf '[art]\nsignal = 0\n' > "$TANNOY_CONFIG_DIR/config.toml"
 
+# This run's daemon. The binary may be the installed one, with a daemon of the
+# desktop's beside it.
+daemon_pid() {
+  local p
+  for p in $(pgrep -f "^$tannoy daemon"); do
+    if tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qxF "TANNOY_RUNTIME_DIR=$TANNOY_RUNTIME_DIR"; then
+      echo "$p"
+    fi
+  done
+}
 pids=()
 cleanup() {
   kill "${pids[@]}" 2>/dev/null || true
-  pkill -f "^$tannoy daemon" 2>/dev/null || true
+  daemon_pid | xargs -r kill 2>/dev/null || true
   rm -rf "$root"
 }
 trap cleanup EXIT
@@ -168,10 +178,10 @@ expect "and a blank one when there is none" \
 printf '[art]\nsignal = 0\n' > "$TANNOY_CONFIG_DIR/config.toml"
 expect "and neither when it is off" 'bar | jq -e ".text == \"Daft Punk · Instant Crush\""'
 
-old=$(pgrep -f "^$tannoy daemon")
+old=$(daemon_pid)
 run restart
 expect "restart replaces the daemon" \
-  '[[ $(pgrep -f "^$tannoy daemon") != "$old" ]] && status | jq -e ".players | length >= 2"'
+  '[[ $(daemon_pid) != "$old" ]] && status | jq -e ".players | length >= 2"'
 
 run pick auto
 
@@ -259,10 +269,10 @@ lines=$(wc -l < "$root/bar.out")
 hypr 'screencast>>1,monitor' 'screencast>>0,monitor'
 always "a share that stops beside it is not probed" "$hidden && ! $probed" 25
 (( $(wc -l < "$root/bar.out") == lines )) || fail "the bar was redrawn during the recording"
-old=$(pgrep -f "^$tannoy daemon")
+old=$(daemon_pid)
 run restart
 expect "restart ends the watch and replaces the daemon" \
-  '[[ $(pgrep -f "^$tannoy daemon") != "$old" ]] && status | jq -e .sharing'
+  '[[ $(daemon_pid) != "$old" ]] && status | jq -e .sharing'
 expect "the recording still hides the track" "$hidden"
 always "and goes on hiding it" "$hidden" 30
 if tail -n +"$((lines + 1))" "$root/bar.out" | grep -q SECRET; then
@@ -284,6 +294,64 @@ swaync off
 expect "do not disturb ends" "$shown"
 kill "$secret_pid"
 run pick auto
+
+# ---- a longer hide outlasts a shorter one
+
+ask() {
+  "$python" -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+for line in sys.argv[2:]:
+    s.sendall(line.encode() + b"\n")
+    s.recv(4096)' "$TANNOY_RUNTIME_DIR/tannoy.sock" "$@"
+}
+ask '{"cmd":"hide_for_capture","ms":2000}' '{"cmd":"hide_for_capture","ms":100}'
+always "a shorter hide does not end a longer one" 'status | jq -e .capturing' 10
+expect "and it ends" 'status | jq -e ".capturing != true"'
+
+# ---- niri, in a session of its own
+
+mkfifo "$root/niri.in"
+"$python" "$here/fake-desktop.py" niri "$root/niri.sock" < "$root/niri.in" &
+pids+=($!)
+exec 8> "$root/niri.in"
+niri() { echo "$1" >&8; }
+fake --name cast --identity Cast --title "SECRET SONG" --artist "SECRET BAND"
+cast_pid=$!
+niri hang
+expect "a player plays before niri answers" "$shown"
+main_run=$TANNOY_RUNTIME_DIR
+main_xdg=$XDG_RUNTIME_DIR
+mkdir -m 700 "$root/xdg2" # no Hyprland or Logbook there
+export TANNOY_RUNTIME_DIR=$root/run2 XDG_RUNTIME_DIR=$root/xdg2 NIRI_SOCKET=$root/niri.sock
+"$tannoy" bar > "$root/bar2.out" 2>&1 &
+bar2_pid=$!
+pids+=($bar2_pid)
+shown2='tail -1 "$root/bar2.out" | grep -q "SECRET SONG"'
+hidden2='tail -1 "$root/bar2.out" | jq -e ".class == [\"hidden\"]"'
+WAIT=100 expect "a niri that is silent at the start is noticed" \
+  'status | jq -e ".share_watch == false and (.share_unsupported | test(\"niri\"))"'
+sleep 3
+niri answer
+WAIT=150 expect "and is watched once it answers" 'status | jq -e .share_watch'
+expect "with the title shown" "$shown2"
+niri on
+expect "a recorder niri reports hides the track" "$hidden2"
+niri hang
+expect "a niri that goes quiet is noticed" 'status | jq -e ".share_watch == false"'
+always "and the track stays hidden" "$hidden2" 40
+niri answer
+WAIT=150 expect "until niri answers" 'status | jq -e .share_watch'
+expect "and still reports it" "$hidden2"
+run restart
+expect "the next daemon hides it from the start" "$hidden2"
+niri off
+expect "and the end of it shows the track" "$shown2"
+kill "$bar2_pid"
+daemon_pid | xargs -r kill
+export TANNOY_RUNTIME_DIR=$main_run XDG_RUNTIME_DIR=$main_xdg
+unset NIRI_SOCKET
+kill "$cast_pid"
 
 # ---- players that misbehave
 

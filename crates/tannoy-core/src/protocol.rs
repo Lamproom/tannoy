@@ -29,6 +29,9 @@ pub enum Request {
         /// The subscriber's build ([`crate::version`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<String>,
+        /// The bar that runs the module, when it is Gantry (`gantry`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
     },
     Toggle {
         #[serde(default)]
@@ -245,10 +248,11 @@ fn exchange(mut s: crate::transport::Stream, req: &Request) -> Result<Reply> {
 }
 
 /// The request that subscribes, as one line with its newline.
-pub fn subscribe_line(kind: SubKind) -> String {
+pub fn subscribe_line(kind: SubKind, host: Option<&str>) -> String {
     let mut line = serde_json::to_string(&Request::Subscribe {
         kind,
         version: Some(crate::version()),
+        host: host.map(String::from),
     })
     .expect("a request always serializes");
     line.push('\n');
@@ -256,9 +260,12 @@ pub fn subscribe_line(kind: SubKind) -> String {
 }
 
 /// Subscribes and yields raw lines until the daemon goes away.
-pub fn subscribe_raw(kind: SubKind) -> Result<impl Iterator<Item = std::io::Result<String>>> {
+pub fn subscribe_raw(
+    kind: SubKind,
+    host: Option<&str>,
+) -> Result<impl Iterator<Item = std::io::Result<String>> + use<>> {
     let mut s = crate::transport::connect()?;
-    s.write_all(subscribe_line(kind).as_bytes())?;
+    s.write_all(subscribe_line(kind, host).as_bytes())?;
     Ok(BufReader::new(s).lines())
 }
 
@@ -279,6 +286,7 @@ mod tests {
         let s = serde_json::to_string(&Request::Subscribe {
             kind: SubKind::Bar,
             version: None,
+            host: None,
         })
         .unwrap();
         assert_eq!(s, r#"{"cmd":"subscribe","kind":"bar"}"#);

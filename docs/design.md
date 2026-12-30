@@ -11,8 +11,7 @@ this is the spec.
 1. **Signals, not polling.** Metadata, state, players and do not disturb all
    arrive as signals. Nothing samples on a timer while the drawer is
    closed. (After a screen share the daemon wakes a few times to learn
-   whether it is over, and it asks niri about casts every 2 seconds; see
-   Screen share.)
+   whether it is over; see Screen share.)
 2. **The player you meant.** Commands and the bar follow the user's pick,
    else the most recently playing player, so two open players never fight
    over the media keys.
@@ -226,10 +225,21 @@ settles the position at the old rate.
 ## The bar
 
 `tannoy bar` subscribes to the daemon and prints a waybar JSON line whenever
-it changes. If the daemon is not running it starts one (detached, in its own
-session), at most every 10 seconds, so a crash heals itself; while it
+it changes. If the daemon is not running it starts one, at most every 10
+seconds, so a crash heals itself; while it
 cannot connect it prints an empty `offline` line and retries every 2
 seconds.
+
+A daemon started that way has its own session but stays in the cgroup of
+whatever runs the bar, so restarting `gantry.service` or `waybar.service`
+stops it. When the packaged `tannoy.service` is enabled
+(`graphical-session.target.wants`), the packaged binary asks systemd to start
+that instead; an isolated or self-built `tannoy` never does.
+
+Run by Gantry (an ancestor process named `gantry...`), it subscribes with
+`"host":"gantry"`. While such a bar is connected, `bar.cover` and
+`bar.progress` count as on unless the config sets them: Gantry's lamp draws
+both, and waybar needs its own config for either.
 
 ## Upgrades
 
@@ -271,7 +281,7 @@ empty modules keeps its padding and border), so a bar that wants the cover
 and text in one pill draws the pill on the modules and uses `with-art` to
 join them.
 
-With `bar.progress = true` (off by default) a playing or paused track of known
+With `bar.progress = true` (the default under Gantry, off elsewhere) a playing or paused track of known
 length also has the classes `progress` and `progress-N`, N the percentage
 played rounded down to a step of 2. They are never there with `hidden`.
 Waybar has no progress bar for a custom module and no way to hand CSS a
@@ -284,7 +294,7 @@ steps), and sends only the bar line: the drawer and the cover are not touched.
 Every refresh wakes it to work that out again. It sleeps until then while
 there is no next step: paused, hidden, no length, at the end, or off.
 
-With `bar.cover = true` (off by default) every text that is not empty starts
+With `bar.cover = true` (the default under Gantry, off elsewhere) every text that is not empty starts
 with the cover in waybar's icon notation, `\0icon\1f<path>\n` with literal
 backslashes, which a custom module with `"icon": true` shows before its text
 (waybar 0.16). It is the path `tannoy art` prints, so never a cover while
@@ -332,6 +342,10 @@ told apart by its own interface (`tannoy_core::swaync`, `tannoy_core::dnd`):
 | dunst | `paused` on `org.dunstproject.cmd0` | PropertiesChanged with `paused` |
 | mako | `Modes` on `fr.emersion.Mako`: on when it has `dnd.mako_mode` | PropertiesChanged invalidating `Modes`, then `Modes` again |
 
+The daemon subscribes to the signals first and then reads the state again, so
+a change between the first read and the subscription is not lost. An answer
+older than a signal that arrived while it was on its way is dropped.
+
 Before calling any of them the daemon asks `NameHasOwner`: a call to a name
 nobody owns can make the bus start that service, and Tannoy never starts
 other programs. With none running, do not disturb is off. One that runs and
@@ -353,7 +367,7 @@ Two sources are watched, each on its own thread, and either one hides titles
 | Source | Sees | Misses |
 |---|---|---|
 | `Casts`: PipeWire's graph and Logbook's daemon (`bar_anchor::screencast::watch`) | Every share through a portal, on any compositor, for exactly as long as it runs; Logbook's recordings | Recorders that copy the screen from the compositor themselves (wf-recorder, grim) |
-| `Shares`: Hyprland's event socket; niri's `Casts`, asked every 2 seconds | Under Hyprland, everything that copies the screen; under niri, its casts | When a share under Hyprland is really over, hence the probe below; other compositors report nothing |
+| `Shares`: Hyprland's event socket; niri's event stream | Under Hyprland, everything that copies the screen; under niri, its casts | When a share under Hyprland is really over, hence the probe below; other compositors report nothing |
 
 ### PipeWire and Logbook
 
@@ -394,7 +408,8 @@ after the last stop:
 
 1. keeps titles hidden for 0.5 seconds;
 2. asks the bar to redraw with nothing new to see (the hidden glyph gains a
-   zero-width space) and waits 1.2 seconds. A client copying that monitor
+   zero-width space; GTK4 repaints nothing for that, so Gantry also moves the
+   label's opacity by a hundredth while it is there) and waits 1.2 seconds. A client copying that monitor
    copies the redraw, and Hyprland sends 1: the share is alive, and the next
    wait is twice as long, up to 30 seconds;
 3. shows titles only when nothing copied the redraw. The frame that shows a
@@ -422,14 +437,29 @@ so a daemon that starts in the middle of it (`tannoy restart`, an upgrade, a
 crash) hides from its first snapshot, until a stop arrives or at most 30
 minutes (2 minutes after a start, which is most likely that share again).
 
+### niri's event stream
+
+The daemon asks niri's IPC socket for its `EventStream`, which starts with
+every cast there is (`CastsChanged`) and then says when one starts, changes or
+stops. That covers recorders that copy the screen themselves (niri calls them
+`WlrScreencopy`) as well as PipeWire casts. A cast of nothing (a dynamic cast
+with no target picked) or a paused one is no share.
+
+A niri that does not answer, or a stream that ends, is not an idle screen: what
+was last known stands, `share_watch` turns false with the reason in
+`share_unsupported`, and the daemon tries again after 1 second, doubling to 10.
+It tries for as long as there is a niri socket, also when niri was silent as
+the daemon started. The `share` file says `niri` while a cast runs, and works as
+it does for Hyprland.
+
 ### What this cannot do
 
 Both sources report a share once it has begun, so its first frames can show the
 title. Of the shares only Hyprland sees, one that began before the first daemon
 of the session is not known until its next start, and a probe cannot be seen
 while a fullscreen window covers the bar. Under sway, GNOME and KDE a recorder
-that does not go through PipeWire is not seen at all. Hyprland's own `no_screen_share` layer rule on the `waybar` and
-`tannoy` namespaces keeps both out of every capture, and is what to use when
+that does not go through PipeWire is not seen at all. Hyprland's own `no_screen_share` layer rule on the
+`gantry`, `waybar` and `tannoy` namespaces keeps all of them out of every capture, and is what to use when
 it must never happen.
 
 ## Cover art
@@ -447,12 +477,16 @@ on a helper thread:
   rustls, `art.timeout` seconds, at most 5 redirects, named after the URL. A
   redirect from the internet to this machine or its network is refused; a
   cover that is on the network in the first place (a media server) is not.
+  Some players and stations serve every cover at one address. When another
+  track has the address the last one had, it is downloaded again; if the
+  picture differs, the address is marked (`<hash>.live`), and from then on its
+  pictures are fetched per track and named after their contents.
 
 A cover is wanted again when the URL, the track id or the title changes. The
 old one stays up until the fetch ends when the URL or the track is the same,
 and goes at once otherwise. Nothing under the daemon's lock touches the
 player's file, which may be on a mount that hangs; at most 4 fetches run at
-once.
+once, and the newest cover asked for meanwhile is fetched as soon as one ends.
 
 Only PNG, JPEG, WebP, GIF and BMP are kept (by their first bytes), of at most
 10 MB, 8192 pixels a side and 25 megapixels by their own header: gdk-pixbuf,
@@ -503,7 +537,10 @@ compositor from `HYPRLAND_INSTANCE_SIGNATURE`, `NIRI_SOCKET` or `SWAYSOCK`):
 - The monitor is the focused output. Moving onto a bar focuses its output
   under sway's default `focus_follows_mouse yes`, and a click focuses it
   under niri, before waybar runs `on-click`.
-- The edge is waybar's `position` (`top` when unset). Sway also reports the
+- Under Gantry the edge, the thickness and the part of the bar come from
+  `gantry.toml` (`bar_anchor::gantry`), for a drawer opened by a key: a click
+  brings Gantry's exact spot along.
+- Otherwise the edge is waybar's `position` (`top` when unset). Sway also reports the
   space bars take from the visible workspace, so its edge and size come from
   there when the config has none.
 - The click point is a stand-in: the middle of the bar's thickness, at the
@@ -537,8 +574,9 @@ and shows `node.description` (else `node.nick`, else `node.name`), the
 volume and a Bluetooth glyph when `device.api` is `bluez5`. The Change
 button closes the drawer (the switcher usually needs the keyboard), runs
 `output.command` with `sh -c`, and reads the device again when it exits. The
-button is there when the command's program is (a bare name is taken on trust;
-the default names a script of one waybar setup).
+button is there when the command's program is: a path has to exist, and
+another bare name is taken on trust. The default, `points pick`, opens Points
+on its devices and needs `points` on `PATH`.
 
 ## Protocol
 
@@ -573,12 +611,12 @@ request. Shapes follow Roundhouse's and Switchyard's.
 bar, `tannoy art` and the drawer, as for do not disturb, whatever `dnd.hide`
 says) for `ms` milliseconds (400 when left out, at most 2000), then come
 back. The reply comes once the hidden bar line has gone to the bar; a second
-call while one runs extends it. The snapshot's `capturing` is true meanwhile.
+call while one runs can only make it longer. The snapshot's `capturing` is true meanwhile.
 
 `toggle` and `show` may carry `session` (`wayland_display`, `hyprland`,
 `sway`, `niri`), the desktop session of the click: a drawer is started in that
 one, not in the one the daemon started in. `subscribe` may carry the
-subscriber's `version`.
+subscriber's `version`, and a bar's the `host` it runs in (`"gantry"`; see The bar).
 
 Replies are `{"ok":true}` with optional `snapshot`, `version`, `art`,
 `error`, or `stale` and `board` (the drawer's version) in a `ping` reply (see
@@ -629,8 +667,8 @@ are microseconds, times are Unix seconds.
 | `dnd.screen_share` | `true` | Hide title and cover while the screen is shared or recorded |
 | `dnd.mako_mode` | `"do-not-disturb"` | The mako mode that means do not disturb |
 | `art.enabled` | `true` | Cache covers for `tannoy art` and the drawer |
-| `bar.cover` | `false` | the cover at the front of the bar text, for a waybar module with `"icon": true` |
-| `bar.progress` | `false` | the `progress` and `progress-N` classes |
+| `bar.cover` | on under Gantry, else off | the cover at the front of the bar text, for a waybar module with `"icon": true` |
+| `bar.progress` | on under Gantry, else off | the `progress` and `progress-N` classes |
 | `art.signal` | `12` | `SIGRTMIN+N` sent to waybar on a cover change; `0` sends nothing |
 | `art.fallback` | `"none"` | No cover: `none`, `player` (app icon) or an image path |
 | `art.timeout` | `5` | Seconds for an https download |
@@ -641,7 +679,7 @@ are microseconds, times are Unix seconds.
 | `drawer.gap` | `8` | Gap between the bar and the panel |
 | `drawer.skip` | `15` | Seconds the podcast buttons jump |
 | `drawer.skips` | `"auto"` | Skip buttons: `auto` (podcasts), `always`, `never` |
-| `output.command` | `"~/.config/waybar/scripts/audio-switch.sh output"` | Run by the Change button; empty hides it |
+| `output.command` | `"points pick"` | Run by the Change button; empty, or a program that is not there, hides it |
 | `theme.font` | none | The drawer's font family; none keeps the suite's |
 
 Unknown keys are errors, and so is a file that cannot be read: the drawer and

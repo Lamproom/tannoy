@@ -19,18 +19,18 @@ use zbus::message::Type as MsgType;
 use zbus::{Connection, MatchRule, Message, OwnedVariant};
 
 /// Do not disturb as the desktop has it now, for the daemon's first
-/// snapshot, and whether that is known: a notification daemon that does not
-/// answer counts as on until it does.
-pub fn dnd_at_start(conn: &Connection, mako_mode: &str) -> (bool, bool) {
+/// snapshot: a notification daemon that does not answer counts as on until
+/// it does. [`watch_bus`] reads it again once it listens for changes.
+pub fn dnd_at_start(conn: &Connection, mako_mode: &str) -> bool {
     match dbus::read_dnd(conn, mako_mode) {
-        Ok(found) => (found.is_some_and(|(_, on)| on), true),
-        Err(dbus::NoAnswer) => (true, false),
+        Ok(found) => found.is_some_and(|(_, on)| on),
+        Err(dbus::NoAnswer) => true,
     }
 }
 
 /// Starts the merged session-bus watcher (MPRIS and do not disturb) and the
 /// two screen share watchers.
-pub fn watch(d: &Shared, conn: &Connection, resumed: Resumed, dnd_known: bool) {
+pub fn watch(d: &Shared, conn: &Connection, resumed: Resumed) {
     // Stored before any thread that may call `daemon::retire` starts, so
     // there is always a handle for it to end. The callback only hands over
     // and never takes the daemon's lock: `retire` holds that while it waits
@@ -41,10 +41,6 @@ pub fn watch(d: &Shared, conn: &Connection, resumed: Resumed, dnd_known: bool) {
     });
     d.lock().casts = Some(watch);
     keep(d, conn, "session bus", watch_bus);
-    if !dnd_known {
-        let (d, conn) = (d.clone(), conn.clone());
-        std::thread::spawn(move || reread_dnd(&d, &conn));
-    }
     let Resumed { hyprland, casts } = resumed;
     {
         let d = d.clone();
@@ -143,7 +139,14 @@ fn bus_rules() -> Result<Vec<(BusSignal, MatchRule<'static>, usize)>> {
 
 /// Multiplexes MPRIS and notification daemon signals on one thread.
 fn watch_bus(d: Shared, conn: Connection) -> Result<()> {
-    for (kind, msg) in dbus::signal_mux(&conn, bus_rules()?)? {
+    let signals = dbus::signal_mux(&conn, bus_rules()?)?;
+    // Do not disturb may have changed, or its daemon started, before anyone
+    // listened.
+    {
+        let (d, conn) = (d.clone(), conn.clone());
+        std::thread::spawn(move || reread_dnd(&d, &conn));
+    }
+    for (kind, msg) in signals {
         let Ok(msg) = msg else { continue };
         match kind {
             BusSignal::Name => crate::mpris::handle_name(&d, &conn, &msg),
@@ -206,8 +209,10 @@ fn handle_notifier(d: &Shared, conn: &Connection, msg: &Message) {
     }
 }
 
+/// A notification daemon said so itself.
 fn set_dnd(d: &Shared, dnd: bool) {
     let mut st = d.lock();
+    st.m.dnd_said += 1;
     if st.m.set_dnd(dnd) {
         daemon::refresh(d, &mut st);
     }
@@ -215,13 +220,22 @@ fn set_dnd(d: &Shared, dnd: bool) {
 
 /// Reads do not disturb from whichever notification daemon runs. One that
 /// does not answer leaves it as it was, and is asked again a few times. Call
-/// it on a helper thread.
+/// it on a helper thread. An answer older than what the daemon has said
+/// since is dropped.
 pub fn reread_dnd(d: &Shared, conn: &Connection) {
     for wait in [0, 2, 10, 30] {
         std::thread::sleep(Duration::from_secs(wait));
-        let mode = d.lock().m.cfg.dnd.mako_mode.clone();
+        let (mode, said) = {
+            let st = d.lock();
+            (st.m.cfg.dnd.mako_mode.clone(), st.m.dnd_said)
+        };
         if let Ok(found) = dbus::read_dnd(conn, &mode) {
-            return set_dnd(d, found.is_some_and(|(_, on)| on));
+            let mut st = d.lock();
+            let on = found.is_some_and(|(_, on)| on);
+            if st.m.dnd_said == said && st.m.set_dnd(on) {
+                daemon::refresh(d, &mut st);
+            }
+            return;
         }
     }
     eprintln!("tannoy: the notification daemon does not answer; do not disturb stays as it was");
@@ -247,8 +261,11 @@ pub fn shares_at_start(m: &mut Model) -> Resumed {
             .iter()
             .any(|s| screencast::instance(s) == *i && UnixStream::connect(s).is_ok())
     });
+    // niri says at once whether that is still so.
+    let niri = std::fs::read_to_string(paths::share_file()).is_ok_and(|s| s.trim() == NIRI)
+        && bar_anchor::niri::socket().is_some();
     m.set_compositor(Seen {
-        sharing: alive.is_some(),
+        sharing: alive.is_some() || niri,
         probing: false,
     });
     let casts = match std::fs::read_to_string(paths::cast_file()) {
@@ -262,6 +279,10 @@ pub fn shares_at_start(m: &mut Model) -> Resumed {
         casts,
     }
 }
+
+/// What the share file says for a cast niri runs, where Hyprland has the
+/// name of its instance.
+const NIRI: &str = "niri";
 
 /// Remembers (or forgets) that a share runs, for the next daemon.
 fn save_share(instance: Option<&str>) {
@@ -353,66 +374,65 @@ fn set_unsupported(d: &Shared, reason: String) {
     set_share_state(d, false, Some(format!("unsupported: {reason}")));
 }
 
-/// Polls a compositor that answers point-in-time screencast queries (such as
-/// niri `Casts`). Returns `true` when detection is unsupported and the thread
-/// should stop, or `false` to switch back to the Hyprland event-socket loop.
-fn poll_screencast(d: &Shared) -> bool {
-    use bar_anchor::wm::ScreencastStatus;
-    let set = |sharing: bool, watch: bool, unsupported: Option<String>| {
-        let mut st = d.lock();
-        if st.m.compositor.sharing && !sharing {
-            save_share(None);
-        }
-        let seen = Seen {
-            sharing,
-            probing: false,
-        };
-        let changed = st.m.set_compositor(seen)
-            | st.m.set_share_watch(watch)
-            | st.m.set_share_unsupported(unsupported);
-        if changed {
-            daemon::refresh(d, &mut st);
-        }
+/// What niri says of its casts.
+fn set_niri(d: &Shared, sharing: bool) {
+    let mut st = d.lock();
+    if st.m.compositor.sharing != sharing {
+        save_share(sharing.then_some(NIRI));
+    }
+    let seen = Seen {
+        sharing,
+        probing: false,
     };
-    loop {
-        match bar_anchor::wm::screencasting() {
-            Ok(ScreencastStatus::Active { .. }) => set(true, true, None),
-            Ok(ScreencastStatus::Inactive) => set(false, true, None),
-            Ok(ScreencastStatus::Unsupported { reason, .. }) => {
-                set(false, false, None);
-                set_unsupported(d, reason);
-                return true;
-            }
-            Ok(ScreencastStatus::EventStreamOnly { .. }) => return false,
-            Err(_) => {
-                set(
-                    false,
-                    false,
-                    Some("unknown: disconnected from compositor".into()),
-                );
-            }
-        }
-        std::thread::sleep(Duration::from_secs(2));
+    let changed =
+        st.m.set_compositor(seen) | st.m.set_share_watch(true) | st.m.set_share_unsupported(None);
+    if changed {
+        daemon::refresh(d, &mut st);
     }
 }
 
-/// Screen shares as the active compositor reports them (`bar_anchor::wm::screencasting()`
-/// and Hyprland's event socket). With no Hyprland this sleeps until one starts;
+/// How long to leave a compositor that does not answer alone.
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+const MAX_RETRY: Duration = Duration::from_secs(10);
+
+/// Follows niri's event stream, which says when a cast starts and stops (and,
+/// first, which ones run). A niri that goes quiet has not said that nothing
+/// is cast, so what it last said stands until it, or another compositor,
+/// answers. Returns when niri is not the one to ask any more.
+fn watch_niri(d: &Shared) {
+    let mut wait = FIRST_RETRY;
+    loop {
+        if let Ok(mut events) = bar_anchor::wm::CastEvents::open() {
+            while let Ok(on) = events.next_active() {
+                wait = FIRST_RETRY;
+                set_niri(d, on);
+            }
+        }
+        set_share_state(d, false, Some("unknown: niri does not answer".into()));
+        std::thread::sleep(wait);
+        wait = (wait * 2).min(MAX_RETRY);
+        let gone = match screencast::support() {
+            screencast::Support::Polled => false,
+            screencast::Support::Unknown => bar_anchor::niri::socket().is_none(),
+            screencast::Support::EventStream | screencast::Support::Unsupported(_) => true,
+        };
+        if gone {
+            return forget_share(d);
+        }
+    }
+}
+
+/// The compositor that reported shares is gone, and they with it.
+fn forget_share(d: &Shared) {
+    apply_shares(d, &Shares::default(), "");
+}
+
+/// Screen shares as the active compositor reports them: niri's event stream
+/// or Hyprland's event socket. With no Hyprland this sleeps until one starts;
 /// when one goes away it looks for the next, since the daemon outlives it. On
 /// unsupported compositors, screen-share detection is marked unsupported
 /// explicitly instead of silently reporting not sharing.
 fn watch_screencast(d: Shared, resumed: Option<String>) {
-    match screencast::support() {
-        screencast::Support::Unsupported(reason) => {
-            return set_unsupported(&d, reason);
-        }
-        screencast::Support::Polled => {
-            if poll_screencast(&d) {
-                return;
-            }
-        }
-        screencast::Support::EventStream | screencast::Support::Unknown => {}
-    }
     let open = || {
         screencast::sockets()
             .into_iter()
@@ -420,7 +440,26 @@ fn watch_screencast(d: Shared, resumed: Option<String>) {
     };
     let mut running = resumed;
     let mut warned_unknown = false;
+    let mut wait = FIRST_RETRY;
     loop {
+        match screencast::support() {
+            screencast::Support::Unsupported(reason) => {
+                forget_share(&d);
+                return set_unsupported(&d, reason);
+            }
+            screencast::Support::Polled => {
+                watch_niri(&d);
+                continue;
+            }
+            // niri is there and does not answer yet: a busy login.
+            screencast::Support::Unknown if bar_anchor::niri::socket().is_some() => {
+                set_share_state(&d, false, Some("unknown: niri does not answer".into()));
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(MAX_RETRY);
+                continue;
+            }
+            screencast::Support::EventStream | screencast::Support::Unknown => {}
+        }
         if let Some((instance, stream)) = open() {
             warned_unknown = false;
             // Cut off from the same Hyprland in the middle of a share: its
@@ -444,19 +483,7 @@ fn watch_screencast(d: Shared, resumed: Option<String>) {
         }
         // Hyprland is gone, and the share with it.
         if running.take().is_some() {
-            apply_shares(&d, &Shares::default(), "");
-        }
-        match screencast::support() {
-            screencast::Support::Unsupported(reason) => {
-                return set_unsupported(&d, reason);
-            }
-            screencast::Support::Polled => {
-                if poll_screencast(&d) {
-                    return;
-                }
-                continue;
-            }
-            screencast::Support::EventStream | screencast::Support::Unknown => {}
+            forget_share(&d);
         }
         set_share_state(
             &d,

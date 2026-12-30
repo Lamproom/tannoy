@@ -30,14 +30,29 @@ pub struct BarConfig {
     /// What the bar shows instead of the title while do not disturb hides it.
     pub icon_hidden: String,
     /// Give the bar module the classes that draw how far the track is
-    /// (`progress` and `progress-N`, see [`crate::bar`]).
-    pub progress: bool,
+    /// (`progress` and `progress-N`, see [`crate::bar`]). Unset, it does so
+    /// for Gantry, which draws it; waybar needs CSS for it.
+    pub progress: Option<bool>,
     /// Send the cover along with the text, for a waybar (0.16 or later)
     /// whose module has `"icon": true`: cover and title are one module then,
-    /// without the image module.
-    pub cover: bool,
+    /// without the image module. Unset, it does so for Gantry.
+    pub cover: Option<bool>,
     /// The layer-shell namespace of the bar surface, used to find its edge.
     pub namespace: String,
+    /// Not a key: the bar that listens is Gantry
+    /// ([`crate::state::Model::set_gantry`]).
+    #[serde(skip)]
+    pub gantry: bool,
+}
+
+impl BarConfig {
+    pub fn progress(&self) -> bool {
+        self.progress.unwrap_or(self.gantry)
+    }
+
+    pub fn cover(&self) -> bool {
+        self.cover.unwrap_or(self.gantry)
+    }
 }
 
 impl Default for BarConfig {
@@ -48,9 +63,10 @@ impl Default for BarConfig {
             icon_playing: String::new(),
             icon_paused: String::new(),
             icon_hidden: "\u{f075a}".into(),
-            progress: false,
-            cover: false,
+            progress: None,
+            cover: None,
             namespace: "waybar".into(),
+            gantry: false,
         }
     }
 }
@@ -157,10 +173,13 @@ pub struct OutputConfig {
     pub command: String,
 }
 
+/// Points' device picker, when Points is installed.
+const POINTS_PICK: &str = "points pick";
+
 impl Default for OutputConfig {
     fn default() -> Self {
         OutputConfig {
-            command: "~/.config/waybar/scripts/audio-switch.sh output".into(),
+            command: POINTS_PICK.into(),
         }
     }
 }
@@ -222,12 +241,15 @@ impl Config {
     }
 
     /// The output command, when its program is there to run. The default
-    /// names a script of the author's waybar setup; without it the drawer
-    /// has no Change button.
+    /// needs Points; without it the drawer has no Change button.
     pub fn runnable_output_command(&self) -> Option<String> {
         self.output_command().filter(|c| {
             let program = c.split_whitespace().next().unwrap_or_default();
-            !program.starts_with('/') || std::path::Path::new(program).exists()
+            if program.starts_with('/') {
+                return std::path::Path::new(program).exists();
+            }
+            // A command of the user's may be a shell's own; it is trusted.
+            c != POINTS_PICK || on_path(program)
         })
     }
 
@@ -242,6 +264,11 @@ impl Config {
             None => c.to_string(),
         })
     }
+}
+
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
 }
 
 #[cfg(test)]
@@ -295,12 +322,23 @@ mod tests {
     }
 
     #[test]
+    fn gantry_gets_the_cover_and_progress_unless_told_otherwise() {
+        let mut b = Config::parse("").unwrap().bar;
+        assert!(!b.cover() && !b.progress());
+        b.gantry = true;
+        assert!(b.cover() && b.progress());
+        b.cover = Some(false);
+        assert!(!b.cover());
+        assert!(Config::parse("[bar]\ngantry = true").is_err());
+    }
+
+    #[test]
     fn output_command_expands_home() {
-        let c = Config::default();
-        let cmd = c.output_command().unwrap();
-        assert!(cmd.ends_with("/.config/waybar/scripts/audio-switch.sh output"));
-        assert!(!cmd.starts_with('~'));
         let mut c = Config::default();
+        assert_eq!(c.output_command().as_deref(), Some("points pick"));
+        c.output.command = "~/bin/switch output".into();
+        let cmd = c.output_command().unwrap();
+        assert!(cmd.ends_with("/bin/switch output") && !cmd.starts_with('~'));
         c.output.command = " ".into();
         assert!(c.output_command().is_none());
         c.output.command = "/nonexistent/switch output".into();

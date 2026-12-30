@@ -13,12 +13,65 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     /// Copy or download the active cover, then report back with
-    /// [`Model::art_fetched`], naming the same `seq`.
-    FetchArt { url: String, seq: u64 },
+    /// [`Model::art_fetched`], naming the same `seq`. `again`: another track
+    /// has the address the last one had, so a cached copy may be the last
+    /// one's.
+    FetchArt { url: String, seq: u64, again: bool },
     /// A new line for the bar subscribers.
     Bar(String),
     /// What `tannoy art` prints changed: signal waybar's image module.
     SignalWaybar,
+}
+
+/// What a probe adds to the hidden bar text: a zero-width space. It looks the
+/// same. Waybar redraws for it; Gantry knows the mark and redraws too (GTK 4
+/// alone would find nothing new to draw).
+const PROBE_MARK: char = '\u{200b}';
+
+/// Cover fetches, a few at a time. When all are busy the latest one asked
+/// for waits; the ones it replaces were for tracks already skipped.
+#[derive(Debug)]
+pub struct Fetches {
+    most: u32,
+    running: u32,
+    waiting: Option<Fetch>,
+}
+
+/// A cover to fetch: [`Effect::FetchArt`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fetch {
+    pub url: String,
+    pub seq: u64,
+    pub again: bool,
+}
+
+impl Fetches {
+    pub fn new(most: u32) -> Fetches {
+        Fetches {
+            most,
+            running: 0,
+            waiting: None,
+        }
+    }
+
+    /// The fetch to start now, or `None` when this one has to wait.
+    pub fn ask(&mut self, f: Fetch) -> Option<Fetch> {
+        if self.running >= self.most {
+            self.waiting = Some(f);
+            return None;
+        }
+        self.waiting = None;
+        self.running += 1;
+        Some(f)
+    }
+
+    /// One ended. The fetch to start in its place, when one waits that is
+    /// still `wanted`.
+    pub fn done(&mut self, wanted: impl Fn(u64) -> bool) -> Option<Fetch> {
+        self.running = self.running.saturating_sub(1);
+        let next = self.waiting.take().filter(|f| wanted(f.seq))?;
+        self.ask(next)
+    }
 }
 
 /// What is known about reading one player.
@@ -27,6 +80,9 @@ struct Load {
     /// Counts everything the player itself said (a signal, its name changing
     /// hands). A reply asked for before one of those is out of date.
     changes: u64,
+    /// Counts its name losing its owner. A read that began before one must
+    /// not bring the player back.
+    left: u64,
     /// The player answered since it appeared.
     loaded: bool,
     /// A read is running, and (`again`) another was asked for meanwhile.
@@ -34,6 +90,16 @@ struct Load {
     again: bool,
     /// Retries are planned.
     retrying: bool,
+}
+
+/// What a signal came to.
+#[derive(Debug, Default, PartialEq)]
+pub struct Applied {
+    /// The players it was about.
+    pub buses: Vec<String>,
+    /// Something Tannoy knows of them is different now. Players also announce
+    /// their volume, and what has not changed.
+    pub changed: bool,
 }
 
 /// What a finished read should do next.
@@ -68,6 +134,9 @@ pub struct Model {
     loads: HashMap<String, Load>,
     pub picked: Option<String>,
     pub dnd: bool,
+    /// Counts what the notification daemon said of it by itself, to tell an
+    /// answer that is older.
+    pub dnd_said: u64,
     /// Screen shares the compositor reports.
     pub compositor: Seen,
     /// Screen shares PipeWire carries and Logbook records.
@@ -117,8 +186,8 @@ impl Model {
         self.art_line.as_deref()
     }
 
-    /// A read of this player begins. The generation to hand back to
-    /// [`Model::track`] and [`Model::loaded`], or `None` when the config
+    /// A read of this player begins. What to hand back to [`Model::track`]
+    /// once its owner is known, or `None` when the config
     /// ignores it or a read is already running (which then reads again).
     pub fn begin_load(&mut self, bus: &str) -> Option<u64> {
         if self.cfg.ignored(mpris::suffix(bus)) {
@@ -130,7 +199,7 @@ impl Model {
             return None;
         }
         l.running = true;
-        Some(l.changes)
+        Some(l.left)
     }
 
     /// The player did not answer: true when the caller should plan the
@@ -179,10 +248,12 @@ impl Model {
     }
 
     /// A player's name has an owner: map its unique name and start tracking
-    /// it. False when the name changed hands since the read that asked began
-    /// (`gen`), or the config ignores it.
-    pub fn track(&mut self, bus: &str, owner: &str, generation: u64) -> bool {
-        if self.cfg.ignored(mpris::suffix(bus)) || self.generation(bus) != generation {
+    /// it. False when the name lost its owner since the read that asked began
+    /// (`began`, from [`Model::begin_load`]), or the config ignores it. What
+    /// the player merely said meanwhile is no reason to give up the read.
+    pub fn track(&mut self, bus: &str, owner: &str, began: u64) -> bool {
+        let left = self.loads.get(bus).map(|l| l.left).unwrap_or_default();
+        if self.cfg.ignored(mpris::suffix(bus)) || left != began {
             return false;
         }
         self.owners
@@ -261,6 +332,7 @@ impl Model {
         match self.loads.get_mut(bus) {
             Some(l) if l.running => {
                 l.changes += 1;
+                l.left += 1;
                 l.loaded = false;
             }
             _ => {
@@ -278,31 +350,28 @@ impl Model {
             .unwrap_or_default()
     }
 
-    /// PropertiesChanged from `sender` on one of the MPRIS interfaces.
-    /// Returns the bus names of the players it was applied to.
-    pub fn properties(
-        &mut self,
-        sender: &str,
-        iface: &str,
-        props: &Props,
-        now: f64,
-    ) -> Vec<String> {
+    /// PropertiesChanged from `sender` on one of the MPRIS interfaces: which
+    /// players it was applied to, and whether it changed any.
+    pub fn properties(&mut self, sender: &str, iface: &str, props: &Props, now: f64) -> Applied {
         if iface != mpris::PLAYER_IFACE && iface != mpris::ROOT_IFACE {
-            return vec![];
+            return Applied::default();
         }
         let buses = self.owned(sender);
+        let mut changed = false;
         for bus in &buses {
             let Some(p) = self.players.get_mut(bus) else {
                 continue;
             };
+            let before = p.clone();
             if iface == mpris::PLAYER_IFACE {
                 mpris::apply_player(p, props, now);
                 self.loads.entry(bus.clone()).or_default().changes += 1;
             } else {
                 mpris::apply_root(p, props);
             }
+            changed |= self.players.get(bus) != Some(&before);
         }
-        buses
+        Applied { buses, changed }
     }
 
     /// `Seeked` from `sender`. True when it was a tracked player.
@@ -397,12 +466,13 @@ impl Model {
     /// A reread config. False when it parsed to the same thing. Players the
     /// new config ignores are dropped. A broken one changes nothing but the
     /// error shown: a typo must not bring back ignored players or titles.
-    pub fn reload(&mut self, cfg: Config, cfg_error: Option<String>) -> bool {
+    pub fn reload(&mut self, mut cfg: Config, cfg_error: Option<String>) -> bool {
         if cfg_error.is_some() {
             let changed = cfg_error != self.cfg_error;
             self.cfg_error = cfg_error;
             return changed;
         }
+        cfg.bar.gantry = self.cfg.bar.gantry;
         if cfg == self.cfg && cfg_error == self.cfg_error {
             return false;
         }
@@ -421,11 +491,22 @@ impl Model {
         true
     }
 
+    /// Whether every bar module that listens is Gantry's, which draws the
+    /// cover and the progress without being told to. True when it changed.
+    pub fn set_gantry(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.cfg.bar.gantry, on) != on
+    }
+
+    /// The fetch this number belongs to is still the one that is wanted.
+    pub fn wants_art(&self, seq: u64) -> bool {
+        self.art.is_some() && self.art_seq == seq
+    }
+
     /// The latest fetch finished: its cover's path, or `None` when there is
     /// none to show. False when the active track moved on in the meantime
     /// (the result is dropped) or nothing changed.
     pub fn art_fetched(&mut self, seq: u64, path: Option<String>) -> bool {
-        if self.art_seq != seq || self.art.is_none() || self.art_path == path {
+        if !self.wants_art(seq) || self.art_path == path {
             return false;
         }
         self.art_path = path;
@@ -466,14 +547,21 @@ impl Model {
             if !keeps {
                 self.art_path = None;
             }
+            // Another track at the same address: an album's cover, or a
+            // player that serves whatever plays there. Only asking tells.
+            let same_url = matches!((&self.art, &want), (Some(a), Some(b)) if a.url == b.url);
             self.art_seq += 1;
             if let Some(k) = &want {
-                match cached(&k.url) {
-                    Some(p) => self.art_path = Some(p),
-                    None => effects.push(Effect::FetchArt {
+                let have = cached(&k.url);
+                if have.is_none() || same_url {
+                    effects.push(Effect::FetchArt {
                         url: k.url.clone(),
                         seq: self.art_seq,
-                    }),
+                        again: same_url,
+                    });
+                }
+                if !same_url && have.is_some() {
+                    self.art_path = have;
                 }
             }
             self.art = want;
@@ -523,8 +611,7 @@ impl Model {
         let art = self.art_line.as_deref();
         let mut line = crate::bar::line_with(&self.snap, &self.cfg, art, now);
         if self.shares().probing && self.snap.hidden && !line.text.is_empty() {
-            // A zero-width space: the bar redraws and looks the same.
-            line.text.push('\u{200b}');
+            line.text.push(PROBE_MARK);
         }
         let bar = serde_json::to_string(&line).unwrap_or_default();
         if bar == self.bar_line {
@@ -592,7 +679,7 @@ mod tests {
         effects
             .iter()
             .filter_map(|e| match e {
-                Effect::FetchArt { url, seq } => Some((url.clone(), *seq)),
+                Effect::FetchArt { url, seq, .. } => Some((url.clone(), *seq)),
                 _ => None,
             })
             .collect()
@@ -630,7 +717,7 @@ mod tests {
         let (mut m, _) = with_chrome();
         assert_eq!(m.next_tick(10.0), None);
         let mut cfg = Config::default();
-        cfg.bar.progress = true;
+        cfg.bar.progress = Some(true);
         assert!(m.reload(cfg, None));
         // The fixture is paused: nothing to wait for.
         m.refresh(10.0, |_| None);
@@ -698,10 +785,12 @@ mod tests {
         let props = status("Playing");
         assert!(
             m.properties(":1.40", mpris::PLAYER_IFACE, &props, 20.0)
+                .buses
                 .is_empty()
         );
         assert_eq!(
-            m.properties(":1.39", mpris::PLAYER_IFACE, &props, 20.0),
+            m.properties(":1.39", mpris::PLAYER_IFACE, &props, 20.0)
+                .buses,
             vec![CHROME]
         );
         assert_eq!(m.players[CHROME].status, Status::Playing);
@@ -909,12 +998,80 @@ mod tests {
         );
         assert_eq!(m.players[CHROME].status, Status::Playing);
         assert!(!m.is_loaded(CHROME));
-        let g = m.begin_load(CHROME).unwrap();
+        m.begin_load(CHROME).unwrap();
+        let g = m.generation(CHROME);
         assert_eq!(
             m.loaded(CHROME, Some(&status("Playing")), None, g, false, 5.2),
             Next::Done
         );
         assert!(m.is_loaded(CHROME));
+    }
+
+    #[test]
+    fn a_signal_while_the_owner_is_asked_for_does_not_end_the_read() {
+        let (mut m, _) = with_chrome();
+        let g = m.begin_load(CHROME).unwrap();
+        assert!(m.seeked(":1.39", 5, 11.0));
+        assert!(m.track(CHROME, ":1.39", g));
+    }
+
+    #[test]
+    fn the_latest_cover_waits_for_a_free_fetch() {
+        let f = |seq| Fetch {
+            url: format!("/{seq}"),
+            seq,
+            again: false,
+        };
+        let mut q = Fetches::new(2);
+        assert!(q.ask(f(1)).is_some() && q.ask(f(2)).is_some());
+        assert!(q.ask(f(3)).is_none() && q.ask(f(4)).is_none());
+        assert_eq!(q.done(|s| s == 4), Some(f(4)));
+        assert_eq!(q.done(|_| true), None);
+        // One that waited for a track skipped since is not started.
+        assert!(q.ask(f(5)).is_some() && q.ask(f(6)).is_none());
+        assert_eq!(q.done(|s| s == 7), None);
+        assert!(q.ask(f(7)).is_some());
+    }
+
+    #[test]
+    fn a_new_track_at_the_same_address_asks_again() {
+        let track = |title: &str| {
+            Props::from([(
+                "Metadata".into(),
+                mpris::MValue::Dict(Props::from([
+                    ("xesam:title".into(), mpris::MValue::Str(title.into())),
+                    (
+                        "mpris:artUrl".into(),
+                        mpris::MValue::Str("http://box/now.jpg".into()),
+                    ),
+                ])),
+            )])
+        };
+        let hit = |_: &str| Some("/c/1.jpg".to_string());
+        let mut m = Model::default();
+        load(&mut m, FAKE, ":1.2", &track("One"), 1.0);
+        assert_eq!(fetches(&m.refresh(1.0, hit)), vec![]);
+        m.properties(":1.2", mpris::PLAYER_IFACE, &track("Two"), 2.0);
+        let fx = m.refresh(2.0, hit);
+        assert!(
+            fx.iter()
+                .any(|e| matches!(e, Effect::FetchArt { again: true, .. }))
+        );
+        // The old one stands until the answer.
+        assert_eq!(m.snap.art.as_deref(), Some("/c/1.jpg"));
+        assert!(m.art_fetched(fetches(&fx)[0].1, Some("/c/2.jpg".into())));
+    }
+
+    #[test]
+    fn what_changes_nothing_is_told_apart() {
+        let (mut m, _) = with_chrome();
+        let volume = Props::from([("Volume".into(), mpris::MValue::Float(0.5))]);
+        let got = m.properties(":1.39", mpris::PLAYER_IFACE, &volume, 11.0);
+        assert!(got.buses == [CHROME] && !got.changed);
+        let got = m.properties(":1.39", mpris::PLAYER_IFACE, &chrome_props(), 11.0);
+        assert!(got.buses == [CHROME]);
+        let got = m.properties(":1.39", mpris::PLAYER_IFACE, &status("Playing"), 12.0);
+        assert!(got.changed);
     }
 
     #[test]
@@ -964,7 +1121,7 @@ mod tests {
         load(&mut m, ONE, ":1.7", &Props::new(), 1.0);
         load(&mut m, TWO, ":1.7", &Props::new(), 1.0);
         let got = m.properties(":1.7", mpris::PLAYER_IFACE, &status("Playing"), 2.0);
-        assert_eq!(got, vec![ONE, TWO]);
+        assert_eq!(got.buses, vec![ONE, TWO]);
         m.forget(TWO);
         m.properties(":1.7", mpris::PLAYER_IFACE, &status("Paused"), 3.0);
         assert_eq!(m.players[ONE].status, Status::Paused);

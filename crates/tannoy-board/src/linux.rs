@@ -44,7 +44,7 @@ pub fn main() -> glib::ExitCode {
             })
         };
         let sock = tannoy_core::paths::socket_path();
-        let hello = tannoy_core::protocol::subscribe_line(SubKind::Board);
+        let hello = tannoy_core::protocol::subscribe_line(SubKind::Board, None);
         link::follow(
             "tannoy-board",
             move || link::connect_unix(&sock, &hello),

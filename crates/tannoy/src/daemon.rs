@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use tannoy_core::config::Config;
 use tannoy_core::model::{Player, Status};
 use tannoy_core::protocol::{Event, Reply, Request, Session, SubKind};
-use tannoy_core::state::{Effect, Model};
+use tannoy_core::state::{Effect, Fetch, Fetches, Model};
 use tannoy_core::transport::{Auth, Listener, Stream};
 use tannoy_core::{art, mpris, paths, text};
 
@@ -46,11 +46,11 @@ pub(crate) struct State {
     pending: Option<Event>,
     board_started: Option<Instant>,
     position_busy: bool,
-    fetching: u32,
+    fetches: Fetches,
     /// Names the next subscriber.
     next_sub: u64,
-    /// Bumped by each `hide_for_capture`, so only the latest one ends it.
-    captures: u64,
+    /// When the last `hide_for_capture` to end does.
+    capture_until: Option<Instant>,
     /// The watch on PipeWire and Logbook. [`retire`] ends it.
     #[cfg(target_os = "linux")]
     pub casts: Option<bar_anchor::screencast::WatchHandle>,
@@ -103,12 +103,14 @@ struct Sub {
     id: u64,
     /// The build it said it is.
     version: Option<String>,
+    /// A bar module that Gantry runs.
+    gantry: bool,
     tx: std::sync::mpsc::SyncSender<String>,
     writer: std::thread::JoinHandle<()>,
 }
 
 impl Sub {
-    fn new(id: u64, version: Option<String>, mut s: Stream) -> Sub {
+    fn new(id: u64, version: Option<String>, gantry: bool, mut s: Stream) -> Sub {
         let (tx, rx) = std::sync::mpsc::sync_channel::<String>(SUB_QUEUE);
         let writer = std::thread::spawn(move || {
             for line in rx {
@@ -123,6 +125,7 @@ impl Sub {
         Sub {
             id,
             version,
+            gantry,
             tx,
             writer,
         }
@@ -197,12 +200,12 @@ pub(crate) fn refresh(d: &Shared, st: &mut State) {
     });
     for e in effects {
         match e {
-            Effect::FetchArt { url, seq } => {
-                if st.fetching < ART_FETCHES {
-                    st.fetching += 1;
-                    fetch_art(d.clone(), url, seq, st.m.cfg.art.timeout);
-                } else {
-                    eprintln!("tannoy: no art: {ART_FETCHES} fetches are stuck");
+            Effect::FetchArt { url, seq, again } => {
+                match st.fetches.ask(Fetch { url, seq, again }) {
+                    Some(f) => fetch_art(d.clone(), f, st.m.cfg.art.timeout),
+                    None => eprintln!(
+                        "tannoy: {ART_FETCHES} covers are still being fetched; the latest waits"
+                    ),
                 }
             }
             Effect::Bar(line) => {
@@ -217,10 +220,12 @@ pub(crate) fn refresh(d: &Shared, st: &mut State) {
             }
         }
     }
-    let ev = event_line(&Event::Snapshot {
-        snapshot: Box::new(st.m.snap.clone()),
-    });
-    broadcast(&mut st.boards, &ev);
+    if !st.boards.is_empty() {
+        let ev = event_line(&Event::Snapshot {
+            snapshot: Box::new(st.m.snap.clone()),
+        });
+        broadcast(&mut st.boards, &ev);
+    }
     d.progress.notify_all();
     if !prev_polling && st.polling_position() {
         d.cv.notify_all();
@@ -230,8 +235,9 @@ pub(crate) fn refresh(d: &Shared, st: &mut State) {
 /// Copies or downloads the art on a helper thread. A local file may be
 /// announced a moment before the player finishes writing it, so those get
 /// a few tries.
-fn fetch_art(d: Shared, url: String, seq: u64, timeout: u64) {
+fn fetch_art(d: Shared, f: Fetch, timeout: u64) {
     std::thread::spawn(move || {
+        let Fetch { url, seq, again } = f;
         let local = matches!(art::source(&url), Some(art::Source::File(_)));
         let tries = if local { 4 } else { 1 };
         let mut result = Err(anyhow!("not tried"));
@@ -239,7 +245,12 @@ fn fetch_art(d: Shared, url: String, seq: u64, timeout: u64) {
             if i > 0 {
                 std::thread::sleep(Duration::from_millis(300));
             }
-            result = art::fetch(&paths::art_dir(), &url, Duration::from_secs(timeout.max(1)));
+            result = art::fetch(
+                &paths::art_dir(),
+                &url,
+                again,
+                Duration::from_secs(timeout.max(1)),
+            );
             if result.is_ok() {
                 break;
             }
@@ -248,12 +259,15 @@ fn fetch_art(d: Shared, url: String, seq: u64, timeout: u64) {
             eprintln!("tannoy: no art from {}: {e:#}", text::short(&url));
         }
         let mut st = d.lock();
-        st.fetching -= 1;
+        let st = &mut *st;
+        if let Some(next) = st.fetches.done(|seq| st.m.wants_art(seq)) {
+            fetch_art(d.clone(), next, st.m.cfg.art.timeout);
+        }
         if st
             .m
             .art_fetched(seq, result.ok().map(|p| p.display().to_string()))
         {
-            refresh(&d, &mut st);
+            refresh(&d, st);
         }
     });
 }
@@ -528,21 +542,22 @@ fn control(d: &Shared, req: Request) -> Result<()> {
 }
 
 /// Hides titles and cover for `ms` milliseconds; a second call while one
-/// runs extends it.
+/// runs can make it longer, never shorter.
 fn hide_for_capture(d: &Shared, ms: u64) {
-    let n = {
+    let wait = Duration::from_millis(ms);
+    {
         let mut st = d.lock();
-        st.captures += 1;
+        st.capture_until = st.capture_until.max(Some(Instant::now() + wait));
         if st.m.set_capturing(true) {
             refresh(d, &mut st);
         }
-        st.captures
-    };
+    }
     let d = d.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(ms));
+        std::thread::sleep(wait);
         let mut st = d.lock();
-        if st.captures == n && st.m.set_capturing(false) {
+        let over = st.capture_until.is_none_or(|t| t <= Instant::now());
+        if over && st.m.set_capturing(false) {
             refresh(&d, &mut st);
         }
     });
@@ -550,11 +565,17 @@ fn hide_for_capture(d: &Shared, ms: u64) {
 
 /// Adds a subscriber and sends it where things stand. `None` when it is gone
 /// already.
-fn subscribe(d: &Shared, kind: SubKind, version: Option<String>, w: Stream) -> Option<u64> {
+fn subscribe(
+    d: &Shared,
+    kind: SubKind,
+    version: Option<String>,
+    gantry: bool,
+    w: Stream,
+) -> Option<u64> {
     let mut st = d.lock();
     st.next_sub += 1;
     let id = st.next_sub;
-    let sub = Sub::new(id, version, w);
+    let sub = Sub::new(id, version, gantry, w);
     match kind {
         SubKind::Board => {
             let mut ok = sub.send(&event_line(&Event::Snapshot {
@@ -566,6 +587,10 @@ fn subscribe(d: &Shared, kind: SubKind, version: Option<String>, w: Stream) -> O
             ok.then(|| st.boards.push(sub))?;
         }
         SubKind::Bar => {
+            let all = gantry && st.bars.iter().all(|b| b.gantry);
+            if st.m.set_gantry(all) {
+                refresh(d, &mut st);
+            }
             let line = st.m.bar_line().to_string();
             (line.is_empty() || sub.send(&line)).then(|| st.bars.push(sub))?;
         }
@@ -578,6 +603,10 @@ fn subscribe(d: &Shared, kind: SubKind, version: Option<String>, w: Stream) -> O
 fn unsubscribe(d: &Shared, id: u64) {
     let mut st = d.lock();
     st.bars.retain(|s| s.id != id);
+    let all = st.bars.iter().all(|b| b.gantry);
+    if !st.bars.is_empty() && st.m.set_gantry(all) {
+        refresh(d, &mut st);
+    }
     st.boards.retain(|s| s.id != id);
     if st.boards.is_empty() {
         st.visible = false;
@@ -631,9 +660,14 @@ fn handle(d: Shared, auth: &Auth, stream: Stream) {
                 art: d.lock().m.art_line().map(String::from),
                 ..Reply::ok()
             },
-            Request::Subscribe { kind, version } => {
+            Request::Subscribe {
+                kind,
+                version,
+                host,
+            } => {
                 let _ = writer.set_write_timeout(Some(Duration::from_secs(2)));
-                let Some(id) = subscribe(&d, kind, version, writer) else {
+                let gantry = host.as_deref() == Some("gantry");
+                let Some(id) = subscribe(&d, kind, version, gantry, writer) else {
                     return;
                 };
                 // It sends nothing more; this is how its end is noticed at
@@ -694,7 +728,19 @@ fn handle(d: Shared, auth: &Auth, stream: Stream) {
     }
 }
 
+/// Gives big buffers (a cover while it is read) back to the system when they
+/// are freed. glibc otherwise starts keeping blocks of a size it has seen
+/// freed, in each thread's own heap.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn return_big_buffers() {
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+    }
+}
+
 pub fn run() -> Result<i32> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    return_big_buffers();
     let listener = match Listener::bind() {
         Ok(l) => l,
         Err(e) if e.is::<tannoy_core::transport::AlreadyRunning>() => {
@@ -716,7 +762,7 @@ pub fn run() -> Result<i32> {
         eprintln!("tannoy: {e}");
     }
     #[cfg(target_os = "linux")]
-    let (dnd, dnd_known) = crate::desktop::dnd_at_start(&bus, &cfg.dnd.mako_mode);
+    let dnd = crate::desktop::dnd_at_start(&bus, &cfg.dnd.mako_mode);
     // Do not disturb is read from Linux notification daemons only.
     #[cfg(not(target_os = "linux"))]
     let dnd = false;
@@ -735,9 +781,9 @@ pub fn run() -> Result<i32> {
             pending: None,
             board_started: None,
             position_busy: false,
-            fetching: 0,
+            fetches: Fetches::new(ART_FETCHES),
             next_sub: 0,
-            captures: 0,
+            capture_until: None,
             #[cfg(target_os = "linux")]
             casts: None,
         }),
@@ -753,7 +799,7 @@ pub fn run() -> Result<i32> {
     // Watch first, then scan, so nothing that changes in between is lost.
     d.source.watch(&d);
     #[cfg(target_os = "linux")]
-    crate::desktop::watch(&d, &d.bus, shares, dnd_known);
+    crate::desktop::watch(&d, &d.bus, shares);
     {
         let d = d.clone();
         std::thread::spawn(move || {
@@ -832,7 +878,7 @@ mod tests {
     #[test]
     fn subscribers_get_lines_in_order() {
         let (a, b) = pair();
-        let mut subs = vec![Sub::new(1, None, a)];
+        let mut subs = vec![Sub::new(1, None, false, a)];
         assert_eq!(broadcast(&mut subs, "one"), 1);
         assert_eq!(broadcast(&mut subs, "two"), 1);
         subs.pop().unwrap().finish();
@@ -846,7 +892,7 @@ mod tests {
         // blocks, the queue fills, and the subscriber is dropped, while
         // every broadcast returns at once.
         let (a, unread) = pair();
-        let mut subs = vec![Sub::new(1, None, a)];
+        let mut subs = vec![Sub::new(1, None, false, a)];
         let big = "x".repeat(64 * 1024);
         let start = Instant::now();
         for _ in 0..(SUB_QUEUE + 40) {

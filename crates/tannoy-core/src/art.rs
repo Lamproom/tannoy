@@ -6,7 +6,8 @@
 //! download is named after its URL, a local file after its contents: a
 //! player that writes the same picture to a new file for every track gives
 //! the same path, and one that writes a new picture over the same file
-//! gives a new one.
+//! gives a new one. An address that turns out to serve another picture for
+//! another track is treated the same way from then on.
 //!
 //! Any player, and through a browser any web page, chooses this URL and what
 //! is behind it. Only a regular file or an `http(s)` answer is read, at most
@@ -194,12 +195,20 @@ fn find(dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// An already cached copy of this URL's art, without touching anything but
 /// the cache: a local file is never looked at here (it may be on a mount that
-/// hangs), so it is never found.
+/// hangs), so it is never found. Neither is an address known to serve
+/// another picture for each track.
 pub fn cached(dir: &Path, url: &str) -> Option<PathBuf> {
     match source(url) {
         Some(Source::File(_)) => None,
+        _ if live(dir, url).exists() => None,
         _ => find(dir, &hash(url)),
     }
+}
+
+/// Marks an address that gave different pictures for different tracks: what
+/// it serves now is only known by asking.
+fn live(dir: &Path, url: &str) -> PathBuf {
+    dir.join(format!("{}.live", hash(url)))
 }
 
 fn read_limited(r: impl std::io::Read) -> Result<Vec<u8>> {
@@ -367,23 +376,49 @@ fn download(url: &str, timeout: Duration) -> Result<Vec<u8>> {
 
 /// Copies or downloads the art into `dir` and returns the cached path.
 /// Blocking: call it from a helper thread.
-pub fn fetch(dir: &Path, url: &str, timeout: Duration) -> Result<PathBuf> {
-    if let Some(p) = cached(dir, url) {
-        return Ok(p);
+///
+/// `again` downloads what is cached once more, because another track has the
+/// same address; without an answer the cached copy stands.
+pub fn fetch(dir: &Path, url: &str, again: bool, timeout: Duration) -> Result<PathBuf> {
+    let have = cached(dir, url);
+    let again = again && matches!(source(url), Some(Source::Http(_)));
+    if let Some(p) = have.as_ref().filter(|_| !again) {
+        return Ok(p.clone());
     }
     match source(url).ok_or_else(|| anyhow!("unsupported art URL {}", crate::text::short(url)))? {
-        Source::File(p) => {
-            let bytes = read_file(&p)?;
-            let name = hash_bytes(&bytes);
-            match find(dir, &name) {
-                Some(have) => {
-                    touch(&have);
-                    Ok(have)
-                }
-                None => keep(dir, url, &name, &bytes),
-            }
+        Source::File(p) => by_contents(dir, url, &read_file(&p)?),
+        Source::Http(u) => match (download(&u, timeout), have) {
+            (Ok(bytes), have) => downloaded(dir, url, have, &bytes),
+            (Err(_), Some(have)) => Ok(have),
+            (Err(e), None) => Err(e),
+        },
+    }
+}
+
+/// Keeps a download, given the copy of the same address there is already.
+fn downloaded(dir: &Path, url: &str, have: Option<PathBuf>, bytes: &[u8]) -> Result<PathBuf> {
+    let mark = live(dir, url);
+    match have {
+        Some(p) if std::fs::read(&p).is_ok_and(|b| b == bytes) => Ok(p),
+        None if !mark.exists() => store(dir, url, bytes),
+        _ => {
+            let path = by_contents(dir, url, bytes)?;
+            // Written each time, so pruning keeps it.
+            std::fs::write(mark, [])?;
+            Ok(path)
         }
-        Source::Http(u) => store(dir, url, &download(&u, timeout)?),
+    }
+}
+
+/// Keeps a picture under a name made from its contents.
+fn by_contents(dir: &Path, url: &str, bytes: &[u8]) -> Result<PathBuf> {
+    let name = hash_bytes(bytes);
+    match find(dir, &name) {
+        Some(have) => {
+            touch(&have);
+            Ok(have)
+        }
+        None => keep(dir, url, &name, bytes),
     }
 }
 
@@ -639,6 +674,23 @@ mod tests {
         assert_eq!(host("http://[::1]/"), Some(("::1".into(), 80)));
     }
 
+    #[test]
+    fn an_address_that_serves_another_picture_is_asked_every_time() {
+        let dir = std::env::temp_dir().join(format!("tannoy-live-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let url = "http://box/now.jpg";
+        let got = |bytes: &[u8]| downloaded(&dir, url, cached(&dir, url), bytes).unwrap();
+        let one = got(&jpg(500, 500));
+        assert_eq!(got(&jpg(500, 500)), one);
+        assert_eq!(cached(&dir, url), Some(one.clone()));
+        let two = got(&jpg(501, 500));
+        assert_ne!(two, one);
+        assert_eq!(cached(&dir, url), None);
+        assert_ne!(got(&jpg(502, 500)), two);
+        assert_eq!(got(&jpg(501, 500)), two);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // `file://` URLs carry Unix paths: MPRIS players write them.
     #[cfg(unix)]
     #[test]
@@ -650,7 +702,7 @@ mod tests {
         std::fs::write(&src, png(10, 10)).unwrap();
         let url = format!("file://{}", dir.join("cover%20one.png").display());
         let cache = dir.join("cache");
-        let get = |url: &str| fetch(&cache, url, Duration::from_secs(1));
+        let get = |url: &str| fetch(&cache, url, false, Duration::from_secs(1));
         let got = get(&url).unwrap();
         assert_eq!(got.extension().unwrap(), "png");
         // The player's file is only looked at by a fetch.
