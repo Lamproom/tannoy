@@ -185,7 +185,7 @@ class Scrub(Widget):
 
 def tone(status: str) -> str:
     """drawer.rs `tone`: the lamp's color for a state."""
-    return {"playing": "go", "paused": "frost", "hidden": "caution"}.get(status, "idle")
+    return {"playing": "frost", "hidden": "caution"}.get(status, "idle")
 
 
 def glyph_button(text: str, cls: str, spot: str, disabled=False) -> kit.Button:

@@ -112,12 +112,12 @@ fn set_active(w: &impl IsA<gtk::Widget>, on: bool) {
     }
 }
 
-/// The lamp's color for a state: playing is go, paused is frost, hidden is
-/// a heads up, and nothing playing is idle.
+/// The lamp's color for a state, the same as in the bar: playing is frost
+/// (the suite's color for sound), hidden is a heads up, and paused is as dim
+/// as nothing playing.
 fn tone(state: &str) -> widgets::Status {
     match state {
-        "playing" => widgets::Status::Go,
-        "paused" => widgets::Status::Frost,
+        "playing" => widgets::Status::Frost,
         "hidden" => widgets::Status::Caution,
         _ => widgets::Status::Idle,
     }
@@ -748,9 +748,6 @@ impl Board {
     }
 
     fn refresh_sink(&self) {
-        if self.cfg.borrow().runnable_output_command().is_none() && !self.out_card.is_visible() {
-            return;
-        }
         let Some(guard) = BusyGuard::try_acquire(&SINK_BUSY) else {
             return;
         };
