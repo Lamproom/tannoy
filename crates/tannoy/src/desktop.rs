@@ -263,7 +263,7 @@ pub fn shares_at_start(m: &mut Model) -> Resumed {
     });
     // niri says at once whether that is still so.
     let niri = std::fs::read_to_string(paths::share_file()).is_ok_and(|s| s.trim() == NIRI)
-        && bar_anchor::niri::socket().is_some();
+        && bar_anchor::wm::niri_like_socket().is_some();
     m.set_compositor(Seen {
         sharing: alive.is_some() || niri,
         probing: false,
@@ -413,7 +413,7 @@ fn watch_niri(d: &Shared) {
         wait = (wait * 2).min(MAX_RETRY);
         let gone = match screencast::support() {
             screencast::Support::Polled => false,
-            screencast::Support::Unknown => bar_anchor::niri::socket().is_none(),
+            screencast::Support::Unknown => bar_anchor::wm::niri_like_socket().is_none(),
             screencast::Support::EventStream | screencast::Support::Unsupported(_) => true,
         };
         if gone {
@@ -452,7 +452,7 @@ fn watch_screencast(d: Shared, resumed: Option<String>) {
                 continue;
             }
             // niri is there and does not answer yet: a busy login.
-            screencast::Support::Unknown if bar_anchor::niri::socket().is_some() => {
+            screencast::Support::Unknown if bar_anchor::wm::niri_like_socket().is_some() => {
                 set_share_state(&d, false, Some("unknown: niri does not answer".into()));
                 std::thread::sleep(wait);
                 wait = (wait * 2).min(MAX_RETRY);

@@ -13,7 +13,7 @@ if [[ -z ${TANNOY_E2E_INNER:-} ]]; then
   bin=$(realpath "${1:-target/debug/tannoy}")
   [[ -x $bin ]] || { echo "e2e: no tannoy at $bin (cargo build first)" >&2; exit 1; }
   # A private bus, and nothing from the desktop this may run on.
-  exec env -u HYPRLAND_INSTANCE_SIGNATURE -u WAYLAND_DISPLAY -u NIRI_SOCKET -u SWAYSOCK \
+  exec env -u HYPRLAND_INSTANCE_SIGNATURE -u WAYLAND_DISPLAY -u NIRI_SOCKET -u ROADBED_SOCKET -u ROADBED_SHELL_SOCKET -u SWAYSOCK \
     -u PIPEWIRE_RUNTIME_DIR -u PIPEWIRE_REMOTE -u LOGBOOK_RUNTIME_DIR \
     TANNOY_E2E_INNER=1 TANNOY_BIN="$bin" \
     dbus-run-session -- "$0"

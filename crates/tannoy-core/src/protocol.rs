@@ -112,34 +112,45 @@ pub struct Session {
     pub hyprland: Option<String>,
     pub sway: Option<String>,
     pub niri: Option<String>,
+    #[serde(default)]
+    pub roadbed: Option<String>,
+    #[serde(default)]
+    pub roadbed_shell: Option<String>,
 }
 
 impl Session {
-    const VARS: [&'static str; 4] = [
+    const VARS: [&'static str; 6] = [
         "WAYLAND_DISPLAY",
         "HYPRLAND_INSTANCE_SIGNATURE",
         "SWAYSOCK",
         "NIRI_SOCKET",
+        "ROADBED_SOCKET",
+        "ROADBED_SHELL_SOCKET",
     ];
 
     /// This process's session, or `None` outside a Wayland one.
     pub fn current() -> Option<Session> {
-        let [w, h, s, n] = Self::VARS.map(|v| std::env::var(v).ok().filter(|v| !v.is_empty()));
+        let [w, h, s, n, r, rs] =
+            Self::VARS.map(|v| std::env::var(v).ok().filter(|v| !v.is_empty()));
         w.is_some().then_some(Session {
             wayland_display: w,
             hyprland: h,
             sway: s,
             niri: n,
+            roadbed: r,
+            roadbed_shell: rs,
         })
     }
 
     /// The variables to set (or, with `None`, unset) to run something in it.
-    pub fn vars(&self) -> [(&'static str, Option<&str>); 4] {
+    pub fn vars(&self) -> [(&'static str, Option<&str>); 6] {
         let values = [
             self.wayland_display.as_deref(),
             self.hyprland.as_deref(),
             self.sway.as_deref(),
             self.niri.as_deref(),
+            self.roadbed.as_deref(),
+            self.roadbed_shell.as_deref(),
         ];
         std::array::from_fn(|i| (Self::VARS[i], values[i]))
     }
@@ -322,8 +333,45 @@ mod tests {
         };
         assert_eq!(s.vars()[0], ("WAYLAND_DISPLAY", Some("wayland-2")));
         assert_eq!(s.vars()[2], ("SWAYSOCK", None));
+        assert_eq!(s.vars()[4], ("ROADBED_SOCKET", None));
+        assert_eq!(s.vars()[5], ("ROADBED_SHELL_SOCKET", None));
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), s);
+    }
+
+    #[test]
+    fn roadbed_session_and_backwards_compat() {
+        let s = Session {
+            wayland_display: Some("wayland-1".into()),
+            roadbed: Some("/run/user/1000/roadbed.sock".into()),
+            roadbed_shell: Some("/run/user/1000/roadbed-shell.sock".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            s.vars(),
+            [
+                ("WAYLAND_DISPLAY", Some("wayland-1")),
+                ("HYPRLAND_INSTANCE_SIGNATURE", None),
+                ("SWAYSOCK", None),
+                ("NIRI_SOCKET", None),
+                ("ROADBED_SOCKET", Some("/run/user/1000/roadbed.sock")),
+                (
+                    "ROADBED_SHELL_SOCKET",
+                    Some("/run/user/1000/roadbed-shell.sock")
+                ),
+            ]
+        );
+        let json = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), s);
+
+        let legacy: Session =
+            serde_json::from_str(r#"{"wayland_display":"wayland-2","hyprland":"sig"}"#).unwrap();
+        assert_eq!(legacy.wayland_display.as_deref(), Some("wayland-2"));
+        assert_eq!(legacy.hyprland.as_deref(), Some("sig"));
+        assert_eq!(legacy.roadbed, None);
+        assert_eq!(legacy.roadbed_shell, None);
+        assert_eq!(legacy.vars()[4], ("ROADBED_SOCKET", None));
+        assert_eq!(legacy.vars()[5], ("ROADBED_SHELL_SOCKET", None));
     }
 
     #[test]
