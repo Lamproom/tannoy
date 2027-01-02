@@ -59,7 +59,7 @@ scale.scrub:disabled highlight { background: @ba_idle; }
   color: @ba_fg;
   min-height: 0;
   min-width: 0;
-  padding: 6px 12px;
+  padding: 6px 9px;
   font-size: 1.23em;
 }
 .controls button:hover { background: @ba_tile_hover; }
@@ -68,7 +68,7 @@ scale.scrub:disabled highlight { background: @ba_idle; }
   background: @ba_accent;
   border-color: @ba_accent;
   color: @ba_ink;
-  padding: 6px 18px;
+  padding: 6px 14px;
 }
 .controls button.primary:hover { background: shade(@ba_accent, 1.08); }
 .controls button.skip { font-size: 1.15em; }

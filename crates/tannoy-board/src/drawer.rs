@@ -224,6 +224,8 @@ type Action = Box<dyn Fn(&Rc<Board>)>;
 pub struct Board {
     /// The window, its placement, the open motion and the click outside.
     drawer: Rc<Drawer>,
+    #[cfg(test)]
+    panel: gtk::Box,
     tx: async_channel::Sender<Msg>,
     snap: RefCell<Option<Snapshot>>,
     cfg: RefCell<Config>,
@@ -306,6 +308,9 @@ impl Board {
 
         let kind = label("", &["kind"]);
         let title = wrapped("", &["title"], Some(3));
+        title.set_max_width_chars(1);
+        title.set_hexpand(true);
+        title.set_halign(gtk::Align::Fill);
         let artist = label("", &["artist"]);
         artist.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let album = label("", &["album"]);
@@ -355,6 +360,9 @@ impl Board {
             &[],
             None,
         );
+        htext.set_max_width_chars(1);
+        htext.set_hexpand(true);
+        htext.set_halign(gtk::Align::Fill);
         hidden.append(&htext);
 
         // ---- nothing playing
@@ -365,9 +373,13 @@ impl Board {
             &[],
             None,
         );
+        et.set_max_width_chars(1);
+        et.set_hexpand(true);
+        et.set_halign(gtk::Align::Fill);
         empty.append(&et);
 
         let now = gtk::Stack::new();
+        now.set_hhomogeneous(false);
         now.set_vhomogeneous(false);
         now.set_interpolate_size(true);
         now.set_transition_type(gtk::StackTransitionType::Crossfade);
@@ -391,7 +403,7 @@ impl Board {
         shuffle.add_css_class("mode");
         let repeat = glyph_button(REPEAT, "Repeat");
         repeat.add_css_class("mode");
-        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         controls.add_css_class("controls");
         controls.set_halign(gtk::Align::Center);
         for b in [&shuffle, &back, &prev, &play, &next, &fwd, &repeat] {
@@ -466,6 +478,8 @@ impl Board {
         bar_anchor::look::set_font(cfg.theme.font.as_deref());
         let d = Rc::new(Board {
             drawer,
+            #[cfg(test)]
+            panel,
             tx,
             snap: RefCell::new(None),
             cfg: RefCell::new(cfg),
@@ -1244,5 +1258,70 @@ mod tests {
             "stuck child took too long: {:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn stylesheet_has_no_hex_colors() {
+        assert_eq!(
+            bar_anchor::kit::has_hex_color(APP_CSS),
+            None,
+            "style.css must use only @ba_* tokens"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires an isolated display (xvfb-run / broadway)"]
+    fn drawer_audit_fits_width_and_font_floor() {
+        if gtk::init().is_err() {
+            return;
+        }
+        let app = gtk::Application::new(None::<&str>, gtk::gio::ApplicationFlags::NON_UNIQUE);
+        let _ = app.register(None::<&gtk::gio::Cancellable>);
+        let ctx = glib::MainContext::default();
+        let pump = |ms: u64| {
+            let done = std::rc::Rc::new(std::cell::Cell::new(false));
+            let d = done.clone();
+            glib::timeout_add_local_once(Duration::from_millis(ms), move || d.set(true));
+            while !done.get() {
+                ctx.iteration(true);
+            }
+        };
+        let Some(display) = gdk::Display::default() else {
+            return;
+        };
+        for (scale_name, scale, is_large) in [
+            ("default", bar_anchor::config::Scale::Default, false),
+            ("large", bar_anchor::config::Scale::Large, true),
+        ] {
+            let bcfg = bar_anchor::config::Config {
+                scale,
+                ..bar_anchor::config::Config::default()
+            };
+            let prov = gtk::CssProvider::new();
+            if is_large {
+                prov.load_from_string(&bar_anchor::look::base_css_for(&bcfg));
+                gtk::style_context_add_provider_for_display(
+                    &display,
+                    &prov,
+                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 5,
+                );
+            }
+            let (tx, _rx) = async_channel::unbounded();
+            let b = Board::new(&app, tx);
+            if is_large {
+                b.drawer.window().add_css_class("scale-large");
+            }
+            b.drawer.window().present();
+            pump(40);
+            let base_w = b.cfg.borrow().drawer.width;
+            let cap = bcfg.effective_width(base_w).round() as i32;
+            let floor = bar_anchor::kit::DEFAULT_FONT_FLOOR_PX * scale.factor();
+            bar_anchor::kit::assert_width_fit(&b.panel, cap, scale_name);
+            bar_anchor::kit::assert_font_floor(&b.panel, floor, scale_name);
+            b.drawer.window().destroy();
+            if is_large {
+                gtk::style_context_remove_provider_for_display(&display, &prov);
+            }
+        }
     }
 }
